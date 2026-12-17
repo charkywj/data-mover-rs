@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, validate/189-s3-complete-timeout]
   pull_request:
     branches: [main]
 
