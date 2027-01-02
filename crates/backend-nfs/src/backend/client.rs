@@ -328,9 +328,9 @@ impl From<StorageError> for LookupFailure {
     }
 }
 
-// At mount time no namespace mutation has started. The SDK does not
-// include local routing errors in its connection-loss predicate.
-fn mount_failure(error: NfsError) -> BackendSessionFailure {
+// The SDK's connection-loss predicate omits raw routing errors. Restrict
+// the fallback to mount and LOOKUP, never an uncertain namespace mutation.
+fn classify_mount_or_lookup(error: NfsError) -> NfsProtocolFailure {
     let mut failure = classify_error(error);
     if let Some(NfsError::Io(io)) = failure.cause.as_deref()
         && matches!(
@@ -344,7 +344,11 @@ fn mount_failure(error: NfsError) -> BackendSessionFailure {
         failure.class = FailureClass::Connectivity;
         failure.transience = Transience::Transient;
     }
-    connection_failure("NFS mount failed", &failure)
+    failure
+}
+
+fn mount_failure(error: NfsError) -> BackendSessionFailure {
+    connection_failure("NFS mount failed", &classify_mount_or_lookup(error))
 }
 
 fn connection_failure(

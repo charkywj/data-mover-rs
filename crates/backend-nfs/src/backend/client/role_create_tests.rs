@@ -480,6 +480,16 @@ fn a_failed_parent_lookup_keeps_the_role_classification() {
             Transience::Transient,
         ),
         (
+            NfsError::Io(std::io::ErrorKind::NetworkUnreachable.into()),
+            FailureClass::Connectivity,
+            Transience::Transient,
+        ),
+        (
+            NfsError::Io(std::io::ErrorKind::InvalidData.into()),
+            FailureClass::Protocol,
+            Transience::Unknown,
+        ),
+        (
             NfsError::Rpc("session slot table closed".to_owned()),
             FailureClass::Protocol,
             Transience::Unknown,
