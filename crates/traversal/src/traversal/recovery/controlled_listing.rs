@@ -335,7 +335,10 @@ impl ControlledListing {
         };
         // A rejected page never reaches admission. Commit child diagnostics
         // before any post-listing verification can suspend or discard the page.
-        if !account(page, rejected) {
+        // A single permanent network error also belongs to its child.
+        // Let the normal retry path settle it, but register its scope now.
+        let terminal_child = rejected.or(network.and(independent));
+        if !account(page, terminal_child) {
             return Err(self.refusal("listing exceeds the consumer page budget"));
         }
         if let Some(failure) = rejected {

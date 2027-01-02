@@ -773,7 +773,22 @@ fn mixed_page() -> ListingPage {
 
 #[tokio::test(start_paused = true)]
 async fn mixed_page_finish_preserves_denial_and_both_diagnostics() {
-    let (initial, _) = fixture(vec![Ok(mixed_page())], None);
+    assert_child_failures(
+        mixed_page(),
+        &["reset", "denied"],
+        RemoteScanFailureKind::ConnectionLost,
+        FailureClass::PermissionDenied,
+    )
+    .await;
+}
+
+async fn assert_child_failures(
+    page: ListingPage,
+    expected: &[&str],
+    kind: RemoteScanFailureKind,
+    class: FailureClass,
+) {
+    let (initial, _) = fixture(vec![Ok(page)], None);
     let mut request = TraversalRequest::new(StoragePath::root());
     request.consumer_completion_budget = NonZeroUsize::new(1024 * 1024);
     let (mut session, status) = recoverable_traversal(
@@ -788,19 +803,18 @@ async fn mixed_page_finish_preserves_denial_and_both_diagnostics() {
         let TraversalItem::Failure(failure) = item else {
             panic!("unexpected {item:?}");
         };
+        assert_eq!(failure.scope, crate::traversal::FailureScope::Child);
+        assert_eq!(failure.delivered, None);
         paths.push(failure.path.as_str().to_owned());
     }
-    assert_eq!(paths, ["reset", "denied"]);
+    assert_eq!(paths, expected);
     assert_eq!(status.counters().reconnect_attempts, 0);
-    assert_eq!(
-        status.failure_signal().failure().unwrap().kind,
-        RemoteScanFailureKind::ConnectionLost
-    );
+    assert_eq!(status.failure_signal().failure().unwrap().kind, kind);
     let Err(TraversalTerminalFailure::ConsumerSource(cause)) = session.finish().await else {
         panic!("expected a terminal child failure");
     };
-    assert_eq!(cause.class(), FailureClass::PermissionDenied);
-    assert_eq!(cause.path().as_str(), "denied");
+    assert_eq!(cause.class(), class);
+    assert_eq!(cause.path().as_str(), *expected.last().unwrap());
 }
 
 #[tokio::test(start_paused = true)]
@@ -986,6 +1000,13 @@ async fn weak_directory_rejection_preserves_the_permanent_child_cause() {
         &StoragePath::root(),
         cause.clone(),
     ));
+    assert_child_failures(
+        failed.clone(),
+        &["child"],
+        RemoteScanFailureKind::OperationTimedOut,
+        FailureClass::Timeout,
+    )
+    .await;
     let (initial, _) = fixture(vec![Ok(failed)], None);
     let (new, _) = fixture(vec![], None);
     let (mut listing, signal, counters) = setup(&initial, new);
