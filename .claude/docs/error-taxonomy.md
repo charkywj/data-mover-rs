@@ -136,9 +136,9 @@ role-based S3（`crates/backend-s3/src/backend/client/role_protocol.rs` → `Fai
 
 ### NFS
 
-挂载和只读 LOOKUP 遇到原生 I/O 错误 `NetworkUnreachable`、`HostUnreachable`、
+挂载、目录列举、查找、属性和链接读取遇到原生 I/O 错误 `NetworkUnreachable`、`HostUnreachable`、
 `NetworkDown` 或 `AddrNotAvailable`，按 `Connectivity` / Transient 处理。
-根前缀查找和创建失败均保留连接阶段及协议证据。写请求结果未知时仍遵循变更操作的恢复规则。
+SDK 包装的错误仅在允许 Retry 或 Remount 时应用此规则。根前缀查找和创建失败均保留连接阶段及协议证据。写请求结果未知时仍遵循变更操作的恢复规则。
 
 | 来源 errno | 映射到 |
 |---|---|
@@ -173,6 +173,7 @@ nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名�
 | `Io` PermissionDenied / NotFound | `PermissionDenied` / `NotFound` | Permanent |
 | `Io` ConnectionReset / ConnectionAborted / BrokenPipe / NotConnected | `Connectivity` | Transient |
 | `Io` TimedOut | `Timeout` | Transient |
+| 连接和只读验证中的套接字路由错误（含 SDK 包装的网络不可达等） | `Connectivity` | Transient |
 | 其他 `Io` / `Rpc` | `Protocol` | Unknown |
 | `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` / `NFS4ERR_GRACE`（`GRACE` 自 P7 C7 起，此前是 `Protocol` / Unknown）（服务端忙 / 重启后的恢复期。`NFS4ERR_DELAY`、`NFS4ERR_GRACE` 由 nfs-rs 先退避，用尽后返回原状态；role 列举首页前后都按列举的节流预算退避、保留缓冲从 cookie 续读（C7c；首页前由 `c0ff649` 补齐），预算用尽是该列举的失败；其他 role 路径的 `NFS3ERR_JUKEBOX` 仍立即浮出——待补） | **`Throttled`** | Transient |
 | 其他服务端状态（如 `NFS4ERR_BADOWNER`、`NFS4ERR_STALE`） | `Protocol` | Unknown |
@@ -224,14 +225,15 @@ re-lookup 仍走 legacy `classify_role_error`，失败时没有状态。
 ### CIFS
 
 CIFS 通过 `crates/backend-cifs/src/backend/source.rs` 的 `classify_status`
-将服务端状态映射为 `FailureClass` 和 `Transience`。建立共享连接和检查根目录时，
-`connection.rs` 还识别裸 socket 和传输层包裹的 I/O 原因。路由不可达、网络关闭或
-本地地址不可用归为 `Connectivity` / Transient。结果未知的写入仍沿用原有保护。
+将服务端状态映射为 `FailureClass` 和 `Transience`。建立共享连接、检查根目录和执行只读操作时，
+`smb_error_class` 还识别裸 socket 和传输层包裹的 I/O 原因。路由不可达、网络关闭或
+本地地址不可用归为 `Connectivity` / Transient。套接字权限拒绝为 `PermissionDenied` / Permanent，
+非法报文为 `Protocol` / Unknown。建连仅在结果明确时应用套接字规则。结果未知的写入仍沿用原有保护。
 
 | NTSTATUS | FailureClass | Transience |
 |---|---|---|
 | `STATUS_OBJECT_NAME_NOT_FOUND` / `STATUS_OBJECT_PATH_NOT_FOUND` | `NotFound` | Permanent |
-| `STATUS_ACCESS_DENIED` | `PermissionDenied` | Permanent |
+| `STATUS_ACCESS_DENIED` / `STATUS_PRIVILEGE_NOT_HELD` | `PermissionDenied` | Permanent |
 | `STATUS_WRONG_PASSWORD` / `STATUS_LOGON_FAILURE` / `STATUS_USER_ACCOUNT_LOCKED_OUT` | `Authentication` | Permanent |
 | `STATUS_NO_SUCH_USER` / `STATUS_PASSWORD_RESTRICTION` / `STATUS_ACCOUNT_RESTRICTION` | `Authentication` | Permanent |
 | `STATUS_INVALID_LOGON_HOURS` / `STATUS_INVALID_WORKSTATION` / `STATUS_PASSWORD_EXPIRED` / `STATUS_ACCOUNT_DISABLED` | `Authentication` | Permanent |
@@ -255,7 +257,8 @@ CIFS 通过 `crates/backend-cifs/src/backend/source.rs` 的 `classify_status`
 
 非状态类 smb-rs 错误：`NotFound` → NotFound；`MissingPermissions` → PermissionDenied；
 `InvalidArgument` → InvalidInput；`UnsupportedOperation` → Unsupported；`Cancelled` → Cancelled；
-`Error::network_failure()` 为 ConnectionLost / SessionInvalidated → session 级 Connectivity，为 TimedOut → Timeout；传输封装自身不证明断连。主动 ConnectionClosed 和无网络原因的运行时关闭保持 Protocol / Unknown。
+`Error::network_failure()` 为 ConnectionLost / SessionInvalidated → session 级 Connectivity，为 TimedOut → Timeout；传输封装自身不证明断连。
+主动 `ConnectionClosed` 保持 `Protocol` / Unknown，运行时终止 `RuntimeTerminated` 为 `Internal` / Unknown。
 legacy 的"`OBJECT_NAME_COLLISION` 当成功"已随 #150 删除：role 返回 `Conflict`，由调用方决定是否幂等。
 **role 列举 (P7 C9)** 不改分类，只决定重不重来：smb-rs 重连后不重开目录句柄，旧句柄上的请求报
 `InvalidState` ("stale share generation"，恢复期内的 #79 也是它) 或 `StaleObject`，服务端回
