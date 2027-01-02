@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::error::Error;
     use std::fs;
     use std::io::{Error as IoError, ErrorKind};
     use std::path::Path;
@@ -397,8 +398,6 @@ mod tests {
 
     #[test]
     fn backend_connection_preserves_checksum_and_unclassified_sources() {
-        use std::error::Error;
-
         let checksum = super::hdfs_operation_error("get storage root", None, &HdfsError::ChecksumError);
         for (cause, class) in [
             (checksum, FailureClass::Corruption),
@@ -409,15 +408,13 @@ mod tests {
             assert!(!error.to_string().contains("private"));
             assert!(error.session_failure().is_some_and(|failure| {
                 failure.class() == class
-                    && failure.source().is_some_and(|e| e.is::<StorageError>())
+                    && failure.source().is_some_and(<dyn Error>::is::<StorageError>)
             }));
         }
     }
 
     #[test]
     fn backend_connection_preserves_root_permission_denial() {
-        use std::error::Error;
-
         let cause = super::hdfs_operation_error(
             "get storage root",
             None,
@@ -427,7 +424,7 @@ mod tests {
         assert!(!error.to_string().contains("/private/root"));
         assert!(error.session_failure().is_some_and(|failure| {
             failure.class() == FailureClass::PermissionDenied
-                && failure.source().is_some_and(|e| e.is::<StorageError>())
+                && failure.source().is_some_and(<dyn Error>::is::<StorageError>)
                 && failure.transience() == Transience::Permanent
                 && failure.operation() == crate::model::Operation::Connect
         }), "{error:?}");
