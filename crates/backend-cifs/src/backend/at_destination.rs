@@ -147,7 +147,7 @@ async fn read_regular(
         Ok((true, size)) => size,
         Ok((false, _)) => return Err(not_regular(path, operation)),
         Err(error) if is_not_found(&error) => return Ok(None),
-        Err(error) => return Err(classify(path, operation, &error)),
+        Err(error) => return Err(classify_owned(path, operation, error)),
     };
     let opened = if readonly {
         adapter.protocol.open_read(path).await
@@ -157,7 +157,7 @@ async fn read_regular(
     let file = match opened {
         Ok(file) => file,
         Err(error) if is_not_found(&error) => return Ok(None),
-        Err(error) => return Err(classify(path, operation, &error)),
+        Err(error) => return Err(classify_owned(path, operation, error)),
     };
     let wanted = usize::try_from(size).map_or(limit, |size| size.min(limit));
     let mut bytes = Vec::with_capacity(wanted);
@@ -178,7 +178,7 @@ async fn read_regular(
     .await;
     let closed = file.close().await;
     read.and(closed)
-        .map_err(|error| classify(path, operation, &error))?;
+        .map_err(|error| classify_owned(path, operation, error))?;
     Ok(Some(bytes))
 }
 
