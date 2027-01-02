@@ -48,14 +48,18 @@ pub(super) fn interrupted_listing(request: ListRequest) -> ListingStream {
     })
 }
 
-#[tokio::test(start_paused = true)]
-async fn restart_drains_the_last_history_segment_before_resumed() {
-    let initial = fixture_storage(Fixture {
+fn interrupted_source() -> Storage {
+    fixture_storage(Fixture {
         fails: true,
         first_page: false,
         metadata: MetadataMode::Healthy,
         children: Children::BackpressuredHistory,
-    });
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_drains_the_last_history_segment_before_resumed() {
+    let initial = interrupted_source();
     let (mut session, status) = recoverable_traversal(
         &initial,
         TraversalRequest::new(StoragePath::root()),
