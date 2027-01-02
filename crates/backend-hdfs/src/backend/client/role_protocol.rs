@@ -483,6 +483,8 @@ struct RootConnectionFailure(#[source] StorageError);
 
 pub(super) fn hdfs_connect_error(error: StorageError) -> BackendConnectError {
     // Before the root is attached there is no traversal entry to report against.
+    // A failed root checksum rules out attaching this session. Keep this
+    // decision local to setup; ordinary data reads have their own retry policy.
     let (class, transience, _) = match &error {
         StorageError::ChecksumError(_) => (RoleFailureClass::Corruption, RoleTransience::Permanent, false),
         _ => hdfs_role_classify(&error),
