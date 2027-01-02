@@ -155,7 +155,7 @@ nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名�
 `NFS role failed: NFS4ERR_PERM (permission denied)`）。**先看 nfs-rs 的 `OperationOutcome` 包装**：
 被包装的错误按恢复动作分类，里面的状态只用来命名（例如 `DoNotRetry` 包着 `NFS4ERR_PERM` 是
 `Protocol` / Permanent）。表中恢复动作列出通用映射，挂载及只读验证还经 `client.rs::classify_scan_read` 复核套接字原因。
-套接字权限拒绝始终为 `PermissionDenied` / Permanent，Retry 或 Remount 包装的路由失败为 `Connectivity` / Transient。
+这些路径覆盖共享挂载、根前缀复查和扫描使用的读取操作。套接字权限拒绝为 `PermissionDenied` / Permanent，Retry 或 Remount 包装的路由失败为 `Connectivity` / Transient。
 
 | nfs-rs 错误 | FailureClass | Transience |
 |---|---|---|
@@ -175,7 +175,7 @@ nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名�
 | `Io` PermissionDenied / NotFound | `PermissionDenied` / `NotFound` | Permanent |
 | `Io` ConnectionReset / ConnectionAborted / BrokenPipe / NotConnected | `Connectivity` | Transient |
 | `Io` TimedOut | `Timeout` | Transient |
-| 连接和只读验证中的套接字路由错误（含 SDK 包装的网络不可达等） | `Connectivity` | Transient |
+| 挂载和扫描所用的只读操作中的套接字路由错误（裸 I/O 或 SDK 的 Retry / Remount 包装） | `Connectivity` | Transient |
 | 其他 `Io` / `Rpc` | `Protocol` | Unknown |
 | `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` / `NFS4ERR_GRACE`（`GRACE` 自 P7 C7 起，此前是 `Protocol` / Unknown）（服务端忙 / 重启后的恢复期。`NFS4ERR_DELAY`、`NFS4ERR_GRACE` 由 nfs-rs 先退避，用尽后返回原状态；role 列举首页前后都按列举的节流预算退避、保留缓冲从 cookie 续读（C7c；首页前由 `c0ff649` 补齐），预算用尽是该列举的失败；其他 role 路径的 `NFS3ERR_JUKEBOX` 仍立即浮出——待补） | **`Throttled`** | Transient |
 | 其他服务端状态（如 `NFS4ERR_BADOWNER`、`NFS4ERR_STALE`） | `Protocol` | Unknown |
@@ -227,10 +227,10 @@ re-lookup 仍走 legacy `classify_role_error`，失败时没有状态。
 ### CIFS
 
 CIFS 通过 `crates/backend-cifs/src/backend/source.rs` 的 `classify_status`
-将服务端状态映射为 `FailureClass` 和 `Transience`。建立共享连接、检查根目录和执行只读操作时，
+将服务端状态映射为 `FailureClass` 和 `Transience`。对于 `Traverse`、`Observe`、`Read` 及结果明确的 `Connect`，
 `smb_error_class` 还识别裸 socket 和传输层包裹的 I/O 原因。路由不可达、网络关闭或
 本地地址不可用归为 `Connectivity` / Transient。套接字权限拒绝为 `PermissionDenied` / Permanent，
-非法报文为 `Protocol` / Unknown。建连仅在结果明确时应用套接字规则。结果未知的写入仍沿用原有保护。
+非法报文为 `Protocol` / Unknown。暂存文件校验使用 `Verify`，不走这项套接字补充分类。结果未知的写入仍沿用原有保护。
 账户认证失效为会话级 `Authentication`，即使可选 ACL 读取也必须向上传递。单个条目的权限拒绝仍可由 BestEffort 记录。
 
 | NTSTATUS | FailureClass | Transience |
