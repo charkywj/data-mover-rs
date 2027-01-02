@@ -9,7 +9,10 @@ use std::{error::Error, io};
 
 use bytes::{Buf, BufMut, Bytes};
 use futures::TryStreamExt;
-use nfs_rs::{Nfs3ErrorCode, NfsError};
+use nfs_rs::{
+    Nfs3ErrorCode, NfsError, OperationClass, OperationOutcome, OperationOutcomeError,
+    RecoveryAction, RequestContext,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -549,4 +552,48 @@ fn mount_preserves_socket_route_failures() {
     }
     let failure = super::mount_failure(NfsError::Io(io::Error::from(ErrorKind::InvalidData)));
     assert_eq!(failure.class(), FailureClass::Protocol);
+}
+
+#[test]
+fn wrapped_route_errors_respect_sdk_replay_guidance() {
+    for (recovery, class, transience) in [
+        (
+            RecoveryAction::Retry,
+            FailureClass::Connectivity,
+            Transience::Transient,
+        ),
+        (
+            RecoveryAction::Remount,
+            FailureClass::Connectivity,
+            Transience::Transient,
+        ),
+        (
+            RecoveryAction::DoNotRetry,
+            FailureClass::Protocol,
+            Transience::Permanent,
+        ),
+        (
+            RecoveryAction::VerifyThenResume,
+            FailureClass::Protocol,
+            Transience::Unknown,
+        ),
+    ] {
+        let error = NfsError::OperationOutcome(Box::new(OperationOutcomeError::new(
+            OperationOutcome::SafeToRetry,
+            OperationClass::ReadOnly,
+            recovery,
+            RequestContext {
+                operation: "LOOKUP".into(),
+                protocol: nfs_rs::NFSVersion::NFSv4p1,
+                request_id: None,
+            },
+            NfsError::Io(io::ErrorKind::HostUnreachable.into()),
+        )));
+        let failure = super::classify_scan_read(error);
+        assert_eq!((failure.class, failure.transience), (class, transience));
+        assert!(matches!(
+            failure.cause.as_deref(),
+            Some(NfsError::OperationOutcome(_))
+        ));
+    }
 }

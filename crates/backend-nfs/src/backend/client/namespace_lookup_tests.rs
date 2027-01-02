@@ -67,6 +67,7 @@ impl Script {
             return Err(match self.error_kind.load(Ordering::Acquire) {
                 1 => NfsError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
                 2 => NfsError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                3 => NfsError::Io(std::io::ErrorKind::NetworkUnreachable.into()),
                 _ => NfsError::Nfs3(Nfs3ErrorCode::NFS3ERR_ACCES),
             });
         }
@@ -310,7 +311,11 @@ mod helper_tests;
 
 #[tokio::test]
 async fn strong_chain_preserves_network_causes_at_root_and_each_relative_lookup() -> Result {
-    for (kind, class) in [(1, FailureClass::Connectivity), (2, FailureClass::Timeout)] {
+    for (kind, class) in [
+        (1, FailureClass::Connectivity),
+        (2, FailureClass::Timeout),
+        (3, FailureClass::Connectivity),
+    ] {
         for stage in 0..=3 {
             let calls = Script::new();
             calls.warm();

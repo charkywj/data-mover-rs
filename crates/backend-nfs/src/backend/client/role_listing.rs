@@ -32,7 +32,6 @@ use crate::storage::backends::nfs::namespace::{
     NfsListedChild, NfsListingPages, NfsNamespaceObservation, NfsReadEnd, NfsReadFailure,
     NfsRestart, NfsUndescribedChild, inline_ownership, undescribed_child, unnamed_child,
 };
-use crate::storage::backends::nfs::protocol::classify_error;
 use crate::storage::backends::nfs::source::NfsProtocolFailure;
 use crate::storage::endpoint::NfsPathEncoding;
 use crate::storage::listing::child_path;
@@ -407,7 +406,7 @@ where
 fn read_failure(error: NfsError) -> NfsReadFailure {
     let restart = restart_for(&error);
     NfsReadFailure {
-        failure: classify_error(error),
+        failure: super::classify_scan_read(error),
         restart,
     }
 }

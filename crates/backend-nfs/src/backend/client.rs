@@ -328,19 +328,27 @@ impl From<StorageError> for LookupFailure {
     }
 }
 
-// The SDK's connection-loss predicate omits raw routing errors. Restrict
-// the fallback to mount and LOOKUP, never an uncertain namespace mutation.
-fn classify_mount_or_lookup(error: NfsError) -> NfsProtocolFailure {
-    let mut failure = classify_error(error);
-    if let Some(NfsError::Io(io)) = failure.cause.as_deref()
-        && matches!(
-            io.kind(),
+// Route evidence authorizes another read only for a raw socket error
+// or when the SDK permits a retry or remount. Never override write guidance.
+fn classify_scan_read(error: NfsError) -> NfsProtocolFailure {
+    let retryable = matches!(&error, NfsError::Io(_))
+        || error.operation_outcome().is_some_and(|outcome| {
+            matches!(
+                outcome.recovery,
+                nfs_rs::RecoveryAction::Retry | nfs_rs::RecoveryAction::Remount
+            )
+        });
+    let route_failed = matches!(
+        error.transport_error_kind(),
+        Some(
             ErrorKind::NetworkUnreachable
                 | ErrorKind::HostUnreachable
                 | ErrorKind::NetworkDown
                 | ErrorKind::AddrNotAvailable
         )
-    {
+    );
+    let mut failure = classify_error(error);
+    if retryable && route_failed {
         failure.class = FailureClass::Connectivity;
         failure.transience = Transience::Transient;
     }
@@ -348,7 +356,7 @@ fn classify_mount_or_lookup(error: NfsError) -> NfsProtocolFailure {
 }
 
 fn mount_failure(error: NfsError) -> BackendSessionFailure {
-    connection_failure("NFS mount failed", &classify_mount_or_lookup(error))
+    connection_failure("NFS mount failed", &classify_scan_read(error))
 }
 
 fn connection_failure(

@@ -9,7 +9,6 @@ use super::{
     FType3, NFSStorage, NfsProtocolFailure, invalidate_subtree_cache, reconcile_namespace_cache,
 };
 use crate::model::{FailureClass, StoragePath, Transience};
-use crate::storage::backends::nfs::protocol::classify_error;
 
 /// Only the three SDK operations used by the production strong lookup.
 #[async_trait]
@@ -154,7 +153,7 @@ pub(super) fn failed_root_lookup(error: NfsError, scope: &Bytes) -> NfsProtocolF
 }
 
 fn failed_lookup(error: NfsError, scope: &Bytes, relative: PathBuf) -> NfsProtocolFailure {
-    let mut failure = classify_error(error);
+    let mut failure = super::classify_scan_read(error);
     if failure.class == FailureClass::NotFound {
         let root = relative.as_os_str().is_empty();
         invalidate_subtree_cache(relative, scope.clone());

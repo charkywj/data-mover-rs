@@ -110,7 +110,7 @@ fn lookup_failure(failure: LookupFailure) -> NfsProtocolFailure {
     match failure {
         LookupFailure::Storage(error) => classify_role_error(error),
         LookupFailure::Refresh(error) => error,
-        LookupFailure::Component(error) => super::classify_mount_or_lookup(error),
+        LookupFailure::Component(error) => super::classify_scan_read(error),
     }
 }
 
