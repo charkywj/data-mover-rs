@@ -853,6 +853,9 @@ async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
         *updates.borrow_and_update(),
         TraversalRecoveryState::Failed { .. }
     ));
+    let window = &recovery.probe.as_ref().unwrap().window;
+    assert!(!window.report_attempt(1, Some(&recovery.counters)));
+    assert_eq!(recovery.counters.snapshot().reconnect_attempts, 0);
     assert!(recovery.reconnect_source().await.is_none());
     assert!(!updates.has_changed().unwrap());
     assert!(matches!(

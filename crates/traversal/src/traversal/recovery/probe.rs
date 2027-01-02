@@ -58,7 +58,7 @@ impl ProbeContext {
         let mut attempt = 0_u64;
         while !self.window.budget.is_exhausted() && !self.request.cancel.is_cancelled() {
             attempt = attempt.saturating_add(1);
-            if !self.window.report_attempt(attempt) {
+            if !self.window.report_attempt(attempt, None) {
                 return None;
             }
             tokio::select! {
@@ -67,8 +67,7 @@ impl ProbeContext {
                 () = self.window.budget.exhausted() => return None,
                 () = sleep(Duration::from_millis(25)) => {},
             }
-            self.counters.attempt();
-            if !self.window.report_attempt(attempt) {
+            if !self.window.report_attempt(attempt, Some(&self.counters)) {
                 return None;
             }
             let mut connect = RetainedOperation::new((self.reconnect)());

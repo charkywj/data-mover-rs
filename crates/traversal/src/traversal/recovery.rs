@@ -207,12 +207,15 @@ struct Window {
 }
 
 impl Window {
-    fn report_attempt(&self, attempt: u64) -> bool {
+    fn report_attempt(&self, attempt: u64, started: Option<&RecoveryCounters>) -> bool {
         // Check under the watch lock: the drain can fail the window before
         // the probe starts, or while it is waiting to reconnect.
         self.state.send_if_modified(|state| {
             if matches!(state, TraversalRecoveryState::Failed { .. }) {
                 return false;
+            }
+            if let Some(counters) = started {
+                counters.attempt();
             }
             *state = TraversalRecoveryState::Recovering {
                 first_failure: self.first.clone(),
