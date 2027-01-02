@@ -229,6 +229,7 @@ CIFS 通过 `crates/backend-cifs/src/backend/source.rs` 的 `classify_status`
 `smb_error_class` 还识别裸 socket 和传输层包裹的 I/O 原因。路由不可达、网络关闭或
 本地地址不可用归为 `Connectivity` / Transient。套接字权限拒绝为 `PermissionDenied` / Permanent，
 非法报文为 `Protocol` / Unknown。建连仅在结果明确时应用套接字规则。结果未知的写入仍沿用原有保护。
+账户认证失效为会话级 `Authentication`，即使可选 ACL 读取也必须向上传递。单个条目的权限拒绝仍可由 BestEffort 记录。
 
 | NTSTATUS | FailureClass | Transience |
 |---|---|---|

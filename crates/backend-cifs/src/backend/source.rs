@@ -363,7 +363,10 @@ pub(super) fn classified_failure(
     transience: Transience,
     diagnostic: impl Into<Box<dyn StdError + Send + Sync>>,
 ) -> StorageRoleFailure {
-    if matches!(class, FailureClass::Connectivity | FailureClass::Timeout) {
+    if matches!(
+        class,
+        FailureClass::Connectivity | FailureClass::Timeout | FailureClass::Authentication
+    ) {
         return session_failure(operation, class, transience, diagnostic);
     }
     StorageRoleFailure::Entry(

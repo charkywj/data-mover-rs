@@ -585,6 +585,7 @@ mod tests {
     struct ProbeProtocol {
         network_metadata: bool,
         network_acl: bool,
+        acl_status: Option<u32>,
         acl_calls: AtomicUsize,
         sets: std::sync::Mutex<Vec<TimestampMetadata>>,
     }
@@ -631,6 +632,9 @@ mod tests {
             _path: &StoragePath,
         ) -> smb_domain::Result<smb_domain::SecurityDescriptor> {
             self.acl_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(status) = self.acl_status {
+                return Err(smb_domain::Error::UnexpectedMessageStatus(status));
+            }
             if self.network_acl {
                 return Err(smb_domain::Error::NetworkOutcomeUnknown(
                     NetworkFailure::ConnectionLost,
@@ -680,6 +684,27 @@ mod tests {
                             if code == cancelled)
         ));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn optional_acl_distinguishes_session_authentication_from_entry_denial() {
+        let path = StoragePath::root();
+        let mut protocol = ProbeProtocol {
+            acl_status: Some(0xc000_0072),
+            ..ProbeProtocol::default()
+        };
+        assert!(matches!(
+            observe_acl(&protocol, &path, ObservationMode::BestEffort).await,
+            Err(StorageRoleFailure::Session(e)) if e.class() == FailureClass::Authentication
+        ));
+        protocol.acl_status = Some(0xc000_0022);
+        assert!(matches!(
+            observe_acl(&protocol, &path, ObservationMode::BestEffort).await,
+            Ok(MetadataObservation::Failed {
+                class: FailureClass::PermissionDenied,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
