@@ -518,6 +518,7 @@ impl Connection {
         failure: RemoteScanFailure,
         reason: Option<StorageRoleFailure>,
     ) -> StorageRoleFailure {
+        let reason = reason.or_else(|| failure.non_retryable_source());
         match self.join(lease, failure, Instant::now()) {
             Ok(retry) => match reason {
                 Some(error) => self.refuse(&retry, error),

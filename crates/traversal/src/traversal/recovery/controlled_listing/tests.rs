@@ -146,11 +146,8 @@ impl Metadata for Fixture {
         descriptor: &SourceDescriptor,
         plan: ObservationPlan,
     ) -> Option<Result<MetadataObservations, StorageRoleFailure>> {
-        if matches!(
-            descriptor.path.as_str(),
-            "busy-inline" | "denied-inline" | "timeout-inline"
-        ) {
-            return Some(Ok(inline_mixed(descriptor.path.as_str())));
+        if let Some(mixed) = inline_mixed(descriptor.path.as_str()) {
+            return Some(Ok(mixed));
         }
         *self.inline_plan.write() = Some(plan);
         if self.observation.read().is_some() {
@@ -337,22 +334,25 @@ fn page(names: &[&str]) -> ListingPage {
     )
 }
 
-fn inline_mixed(name: &str) -> MetadataObservations {
+fn inline_mixed(name: &str) -> Option<MetadataObservations> {
     let (class, transience) = match name {
         "busy-inline" => (FailureClass::Throttled, Transience::Transient),
         "timeout-inline" => (FailureClass::Timeout, Transience::Permanent),
-        _ => (FailureClass::PermissionDenied, Transience::Permanent),
+        "denied-inline" => (FailureClass::PermissionDenied, Transience::Permanent),
+        _ => return None,
     };
-    MetadataObservationParts {
-        acl: MetadataObservation::Failed { class, transience },
-        tags: MetadataObservation::Failed {
-            class: FailureClass::Connectivity,
-            transience: Transience::Transient,
-        },
-        ..Default::default()
-    }
-    .build()
-    .unwrap()
+    Some(
+        MetadataObservationParts {
+            acl: MetadataObservation::Failed { class, transience },
+            tags: MetadataObservation::Failed {
+                class: FailureClass::Connectivity,
+                transience: Transience::Transient,
+            },
+            ..Default::default()
+        }
+        .build()
+        .unwrap(),
+    )
 }
 
 fn network_failure() -> StorageRoleFailure {
@@ -937,4 +937,32 @@ async fn controlled_replay_preserves_a_permanent_timeout_after_a_reset() {
     assert!(signal.failure().is_some());
     assert_eq!(counters.snapshot().reconnect_attempts, 1);
     assert_eq!(counters.snapshot().successful_recoveries, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn weak_directory_rejection_preserves_the_permanent_child_cause() {
+    let mut failed = page(&[]);
+    let cause = EntryOperationFailure::new(
+        StoragePath::new("child").unwrap(),
+        Operation::Traverse,
+        FailureClass::Timeout,
+        Transience::Permanent,
+        "permanent timeout",
+    )
+    .unwrap();
+    failed.push_failure(crate::storage::listing::ChildFailure::from_failure(
+        &StoragePath::root(),
+        cause.clone(),
+    ));
+    let (initial, _) = fixture(vec![Ok(failed)], None);
+    let (new, _) = fixture(vec![], None);
+    let (mut listing, signal, counters) = setup(&initial, new);
+    listing.origin.identity = None;
+    assert!(matches!(listing.next().await, Err(StorageRoleFailure::Entry(e)) if e == cause));
+    listing.connection.publish_terminal();
+    assert_eq!(
+        signal.failure().unwrap().kind,
+        RemoteScanFailureKind::OperationTimedOut
+    );
+    assert_eq!(counters.snapshot().reconnect_attempts, 0);
 }
