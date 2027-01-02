@@ -42,6 +42,7 @@ enum Children {
     OnlyB,
     Empty,
     Versions,
+    BackpressuredHistory,
     Link,
 }
 
@@ -89,6 +90,9 @@ impl Namespace for Fixture {
     }
 
     fn list(&self, request: ListRequest) -> ListingStream {
+        if self.children == Children::BackpressuredHistory {
+            return history_delivery::interrupted_listing(request);
+        }
         if matches!(self.children, Children::Versions | Children::Link) {
             let child = match self.children {
                 Children::Versions => versioned_child(),
@@ -787,15 +791,7 @@ async fn a_fault_during_consumer_wait_starts_its_deadline_at_detection() {
         .unwrap()
         .unwrap();
     assert!(result.is_err());
-    assert!(
-        recovery
-            .probe
-            .as_ref()
-            .unwrap()
-            .window
-            .budget
-            .is_exhausted()
-    );
+    assert!(recovery.expired());
 }
 
 #[tokio::test]
@@ -817,15 +813,7 @@ async fn known_disconnect_deadline_is_not_paused_by_blocked_output() {
         "known disconnect exceeded its recovery window while output was blocked"
     );
     assert!(result.unwrap().is_err());
-    assert!(
-        recovery
-            .probe
-            .as_ref()
-            .unwrap()
-            .window
-            .budget
-            .is_exhausted()
-    );
+    assert!(recovery.expired());
 }
 
 #[tokio::test(start_paused = true)]
@@ -872,3 +860,6 @@ async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
         TraversalRecoveryState::Failed { .. }
     ));
 }
+
+#[path = "history_delivery_tests.rs"]
+mod history_delivery;

@@ -64,7 +64,10 @@ impl Recovery {
         let mut history = HistoryBoundary::default();
         loop {
             self.start_window(signal);
-            if signal.failure().is_some() {
+            // RestartRoot drops buffered items on cancellation. Finish forwarding
+            // the current key before stopping the old attempt. Caller cancellation
+            // and the network deadline still interrupt a blocked send.
+            if history.0.is_none() && signal.failure().is_some() {
                 cancel.0.cancel();
             }
             if self.expired() {
@@ -77,7 +80,7 @@ impl Recovery {
                 break;
             };
             if !history.accept(&item) {
-                return self.unsafe_history();
+                return Err(TraversalTerminalFailure::Internal);
             }
             if self.forward(item, signal).await.is_err() {
                 return if self.expired() {
@@ -88,20 +91,12 @@ impl Recovery {
             }
         }
         if history.0.is_some() {
-            return self.unsafe_history();
+            return Err(TraversalTerminalFailure::Internal);
         }
         inner.finish().await
     }
 
-    fn unsafe_history(&mut self) -> Outcome {
-        if self.probe.is_some() {
-            self.exhausted()
-        } else {
-            Err(TraversalTerminalFailure::Internal)
-        }
-    }
-
-    fn expired(&self) -> bool {
+    pub(super) fn expired(&self) -> bool {
         !self.request.cancel.is_cancelled()
             && self
                 .probe
