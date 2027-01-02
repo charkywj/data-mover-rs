@@ -206,6 +206,21 @@ struct Window {
 }
 
 impl Window {
+    fn report_attempt(&self, attempt: u64) -> bool {
+        // Check under the watch lock: the drain can fail the window before
+        // the probe starts, or while it is waiting to reconnect.
+        self.state.send_if_modified(|state| {
+            if matches!(state, TraversalRecoveryState::Failed { .. }) {
+                return false;
+            }
+            *state = TraversalRecoveryState::Recovering {
+                first_failure: self.first.clone(),
+                attempt,
+            };
+            true
+        })
+    }
+
     // Either the probe or the draining attempt can reach the deadline first.
     // Publish from the winner even if the consumer is blocking the other task.
     fn exhaust(&self, cancel: &CancellationToken) -> Outcome {

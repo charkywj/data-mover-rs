@@ -850,3 +850,25 @@ async fn probe_notifies_before_drain_and_exhaustion_does_not_publish_twice() {
     ));
     assert!(!updates.has_changed().unwrap());
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
+    let (mut recovery, _output, signal) = waiting_recovery();
+    recovery.policy.recovery_window = Duration::ZERO;
+    let mut updates = recovery.state.subscribe();
+    recovery.start_window(&signal);
+    assert!(matches!(
+        recovery.exhausted(),
+        Err(TraversalTerminalFailure::Session(_))
+    ));
+    assert!(matches!(
+        *updates.borrow_and_update(),
+        TraversalRecoveryState::Failed { .. }
+    ));
+    assert!(recovery.reconnect_source().await.is_none());
+    assert!(!updates.has_changed().unwrap());
+    assert!(matches!(
+        *updates.borrow(),
+        TraversalRecoveryState::Failed { .. }
+    ));
+}

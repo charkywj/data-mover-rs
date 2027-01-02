@@ -57,12 +57,9 @@ impl ProbeContext {
         let mut attempt = 0_u64;
         loop {
             attempt = attempt.saturating_add(1);
-            self.window
-                .state
-                .send_replace(TraversalRecoveryState::Recovering {
-                    first_failure: self.window.first.clone(),
-                    attempt,
-                });
+            if !self.window.report_attempt(attempt) {
+                return None;
+            }
             tokio::select! {
                 biased;
                 () = self.request.cancel.cancelled() => return None,
@@ -70,7 +67,9 @@ impl ProbeContext {
                 () = sleep(Duration::from_millis(25)) => {},
             }
             self.counters.attempt();
-            self.window.state.send_modify(|_| {});
+            if !self.window.report_attempt(attempt) {
+                return None;
+            }
             let mut connect = RetainedOperation::new((self.reconnect)());
             let storage = tokio::select! {
                 biased;
