@@ -102,7 +102,8 @@ async fn reconnect_refuses_missing_fields_before_probing_or_reporting_success() 
             )
             .unwrap();
             let updates = status.subscribe();
-            while let Some(item) = session.next_item(&mut Vec::new()).await {
+            let mut completed = Vec::new();
+            while let Some(item) = session.next_item(&mut completed).await {
                 assert!(!matches!(item, TraversalItem::Resumed(_)));
             }
             assert_field_refusal(session, status, TimestampField::Modified, 1).await;
@@ -319,7 +320,8 @@ async fn metadata_probe_cannot_run_on_a_rejected_connection() {
         let (mut session, status) =
             recoverable_traversal(&initial, modified_request(), policy(), reconnect(new)).unwrap();
         let mut entries = Vec::new();
-        while let Some(item) = session.next_item(&mut Vec::new()).await {
+        let mut completed = Vec::new();
+        while let Some(item) = session.next_item(&mut completed).await {
             match item {
                 TraversalItem::Resumed(_) => panic!("rejected connection was installed"),
                 TraversalItem::Entry(entry) => entries.push(entry.path().as_str().to_owned()),
@@ -509,7 +511,8 @@ async fn ordinary_recovery_refuses_a_downgrade_during_the_probe_before_reporting
         )
         .unwrap();
         let drain = async {
-            while let Some(item) = session.next_item(&mut Vec::new()).await {
+            let mut completed = Vec::new();
+            while let Some(item) = session.next_item(&mut completed).await {
                 assert!(!matches!(item, TraversalItem::Resumed(_)));
             }
         };

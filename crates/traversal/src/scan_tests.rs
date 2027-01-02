@@ -508,7 +508,7 @@ async fn vanished_after_a_current_identity_conflict_allows_replay() {
     let identity = SourceIdentity::new(
         BackendIdentity::new(BackendKind::Cifs, "guard-fixture").unwrap(),
         IdentityStrength::PathScoped,
-        "removed",
+        "root",
     )
     .unwrap();
     let target = RecoveryTarget {

@@ -81,7 +81,8 @@ async fn restart_drains_the_last_history_segment_before_resumed() {
     .unwrap();
     let mut segments = Vec::new();
     let mut resumed = false;
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         match item {
             TraversalItem::Entry(e) => {
                 let Some(h) = e.history() else { continue };

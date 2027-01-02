@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -7,9 +8,8 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::model::{
-    BackendIdentity, MetadataCapabilities, MetadataObservation, MetadataObservationParts,
-    MetadataObservations, ObservationMode, ObservationPlan, SourceIdentity, SymlinkTarget,
-    SymlinkTargetEncoding,
+    BackendIdentity, MetadataCapabilities, MetadataObservations, ObservationMode, ObservationPlan,
+    SourceIdentity, SymlinkTarget, SymlinkTargetEncoding,
 };
 use crate::storage::backends::local::test_identity;
 use crate::storage::{
@@ -23,7 +23,10 @@ use crate::traversal::{
     TraversalTerminalFailure, recoverable_traversal,
 };
 
+type InlineResponse = Result<MetadataObservations, StorageRoleFailure>;
+
 struct Fixture {
+    inline_responses: RwLock<HashMap<StoragePath, InlineResponse>>,
     capabilities: RwLock<MetadataCapabilities>,
     on_list: RwLock<Option<MetadataCapabilities>>,
     on_observe: RwLock<Option<MetadataCapabilities>>,
@@ -146,15 +149,12 @@ impl Metadata for Fixture {
         descriptor: &SourceDescriptor,
         plan: ObservationPlan,
     ) -> Option<Result<MetadataObservations, StorageRoleFailure>> {
-        if let Some(mixed) = inline_mixed(descriptor.path.as_str()) {
-            return Some(Ok(mixed));
-        }
         *self.inline_plan.write() = Some(plan);
+        if let Some(response) = self.inline_responses.read().get(&descriptor.path) {
+            return Some(response.clone());
+        }
         if self.observation.read().is_some() {
             return None;
-        }
-        if descriptor.path.as_str() == "auth-inline" {
-            return Some(Err(authentication_failure()));
         }
         if descriptor.path.as_str() == "other" {
             return Some(Err(network_failure()));
@@ -290,6 +290,7 @@ fn fixture_with_capabilities(
         observed_path: RwLock::new(None),
         fresh_path: RwLock::new(None),
         fresh_error: RwLock::new(None),
+        inline_responses: RwLock::default(),
         inline_plan: RwLock::new(None),
         observation: RwLock::new(None),
         pages,
@@ -334,27 +335,6 @@ fn page(names: &[&str]) -> ListingPage {
             .collect(),
         Vec::new(),
         0,
-    )
-}
-
-fn inline_mixed(name: &str) -> Option<MetadataObservations> {
-    let (class, transience) = match name {
-        "busy-inline" => (FailureClass::Throttled, Transience::Transient),
-        "timeout-inline" => (FailureClass::Timeout, Transience::Permanent),
-        "denied-inline" => (FailureClass::PermissionDenied, Transience::Permanent),
-        _ => return None,
-    };
-    Some(
-        MetadataObservationParts {
-            acl: MetadataObservation::Failed { class, transience },
-            tags: MetadataObservation::Failed {
-                class: FailureClass::Connectivity,
-                transience: Transience::Transient,
-            },
-            ..Default::default()
-        }
-        .build()
-        .unwrap(),
     )
 }
 
@@ -751,7 +731,8 @@ async fn missing_last_child_during_verification_cannot_complete() {
         }),
     )
     .unwrap();
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         assert!(matches!(item, TraversalItem::Failure(_)));
     }
     assert!(
@@ -814,7 +795,8 @@ async fn assert_child_failures(
     )
     .unwrap();
     let mut paths = Vec::new();
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         let TraversalItem::Failure(failure) = item else {
             panic!("unexpected {item:?}");
         };
@@ -926,7 +908,8 @@ async fn a_metadata_timeout_does_not_hide_an_independent_permission_failure() {
     )
     .unwrap();
     let mut families = Vec::new();
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         let TraversalItem::ObservationFailure(fact) = item else {
             panic!("unexpected {item:?}")
         };

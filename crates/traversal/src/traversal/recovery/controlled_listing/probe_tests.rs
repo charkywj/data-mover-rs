@@ -30,7 +30,8 @@ async fn drain(
     mut session: TraversalSession,
 ) -> (u64, Result<TraversalOutcome, TraversalTerminalFailure>) {
     let mut resumed = 0;
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         if matches!(item, TraversalItem::Resumed(_)) {
             resumed += 1;
         }
@@ -220,7 +221,8 @@ async fn a_deliverable_best_effort_failure_is_not_a_session_refusal() {
     let (mut session, status) =
         recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
     let mut delivered = false;
-    while let Some(item) = session.next_item(&mut Vec::new()).await {
+    let mut completed = Vec::new();
+    while let Some(item) = session.next_item(&mut completed).await {
         if let TraversalItem::Entry(entry) = item
             && entry.path().as_str() == "file"
         {
@@ -353,22 +355,50 @@ async fn only_named_missing_children_may_be_ignored_on_a_disconnected_page() {
     }
 }
 
+fn inline_mixed(class: FailureClass, transience: Transience) -> MetadataObservations {
+    MetadataObservationParts {
+        acl: MetadataObservation::Failed { class, transience },
+        tags: MetadataObservation::Failed {
+            class: FailureClass::Connectivity,
+            transience: Transience::Transient,
+        },
+        ..Default::default()
+    }
+    .build()
+    .unwrap()
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_later_inline_denial_invalidates_an_earlier_retryable_fault() {
-    for (name, class) in [
-        ("auth-inline", FailureClass::Authentication),
-        ("denied-inline", FailureClass::PermissionDenied),
-        ("timeout-inline", FailureClass::Timeout),
+    for (denial, class) in [
+        (Err(authentication_failure()), FailureClass::Authentication),
+        (
+            Ok(inline_mixed(
+                FailureClass::PermissionDenied,
+                Transience::Permanent,
+            )),
+            FailureClass::PermissionDenied,
+        ),
+        (
+            Ok(inline_mixed(FailureClass::Timeout, Transience::Permanent)),
+            FailureClass::Timeout,
+        ),
     ] {
-        for names in [
-            ["busy-inline", name],
-            [name, "busy-inline"],
-            ["other", name],
-            [name, "other"],
+        for fault in [
+            Ok(inline_mixed(FailureClass::Throttled, Transience::Transient)),
+            Err(network_failure()),
         ] {
-            let (initial, _) = fixture_with_capabilities(vec![Ok(page(&names))], None, supported());
-            let (new, _) = fixture_with_capabilities(vec![], None, supported());
-            assert_original_refusal(&initial, new, (Operation::Observe, class), 0, policy()).await;
+            for names in [["a", "b"], ["b", "a"]] {
+                let (initial, roles) =
+                    fixture_with_capabilities(vec![Ok(page(&names))], None, supported());
+                *roles.inline_responses.write() = HashMap::from([
+                    (StoragePath::new("a").unwrap(), fault.clone()),
+                    (StoragePath::new("b").unwrap(), denial.clone()),
+                ]);
+                let (new, _) = fixture_with_capabilities(vec![], None, supported());
+                assert_original_refusal(&initial, new, (Operation::Observe, class), 0, policy())
+                    .await;
+            }
         }
     }
 }
