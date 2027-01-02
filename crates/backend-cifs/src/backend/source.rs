@@ -302,13 +302,19 @@ pub(super) fn classify(
     classified_failure(path, operation, class, transience, diagnostic)
 }
 
+fn is_scan_read(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Traverse | Operation::Observe | Operation::Read
+    )
+}
+
 // The SDK's connection-loss list omits socket routing errors. Restrict
 // this fallback to reads and connection setup with a known outcome.
 fn socket_failure(error: &SmbError, operation: Operation) -> Option<(FailureClass, Transience)> {
-    match operation {
-        Operation::Traverse | Operation::Observe | Operation::Read => {}
-        Operation::Connect if !error.outcome_unknown() => {}
-        _ => return None,
+    let known_connect = operation == Operation::Connect && !error.outcome_unknown();
+    if !known_connect && !is_scan_read(operation) {
+        return None;
     }
     let io = match error {
         SmbError::IoError(io) => io,
@@ -376,20 +382,19 @@ pub(super) fn classified_failure(
 }
 
 fn network_class(error: &smb_domain::Error, operation: Operation) -> Option<FailureClass> {
-    if error.outcome_unknown()
-        && !matches!(
-            operation,
-            Operation::Traverse | Operation::Observe | Operation::Read
-        )
-    {
+    if error.outcome_unknown() && !is_scan_read(operation) {
         return None;
     }
-    error.network_failure().map(|failure| match failure {
+    error.network_failure().map(network_failure_class)
+}
+
+pub(super) fn network_failure_class(failure: SmbNetworkFailure) -> FailureClass {
+    match failure {
         SmbNetworkFailure::TimedOut => FailureClass::Timeout,
         SmbNetworkFailure::ConnectionLost | SmbNetworkFailure::SessionInvalidated => {
             FailureClass::Connectivity
         }
-    })
+    }
 }
 
 fn session_failure(

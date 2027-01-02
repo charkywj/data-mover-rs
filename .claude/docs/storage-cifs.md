@@ -20,7 +20,9 @@
 `source.rs` 从 domain facade 的 `Error::network_failure()` 获取类型化原因：原生断连 / 会话失效
 是会话 `Connectivity`，原生操作时限是会话 `Timeout`；超时不等于连接已断。`RuntimeTerminated`
 是条目 `Internal` / Unknown；显式关闭、畸形协议与无网络证据的 transport 错误不冒充断连。
-已发送请求的 `NetworkOutcomeUnknown` 在 Traverse / Observe / Read 中仍提供原始网络分类；
+已发送请求的 `NetworkOutcomeUnknown` 在 Traverse / Observe / Read 中仍提供原始网络分类。
+建立共享连接的 `connect_share` 握手也保留这个类型化网络原因，此时尚未请求创建目录。没有网络证据的
+`OutcomeUnknown` 仍按 `Protocol` / Unknown 处理。`ensure_root` 可能已经创建目录，该阶段及其他
 写操作保留 `Protocol` / Unknown，不能据网络原因自动重放。ACL 和 metadata 观察用 Observe，
 元数据应用仍用 Metadata。
 
