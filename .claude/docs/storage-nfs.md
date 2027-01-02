@@ -143,29 +143,28 @@ data-mover 什么都不设。实测（2026-09-27）：ONTAP 9 各版本公布 1 
 
 ## Retry Taxonomy (核心)
 
-NFS 错误必须按 commit `7eb3046` 的分类映射：
+下表列出挂载及扫描读取的常见错误。列举在 nfs-rs 结束协议内恢复后，按 `restart_for` 决定是否续读。
+启用遍历恢复时，调用方指定的窗口由通用遍历层管理。变更操作的未知结果按 [错误分类](error-taxonomy.md) 处理。
 
-| errno | 分类 | 行为 |
+| 原因 | 分类 | 列举行为 |
 |---|---|---|
-| `EACCES` | `deny_list` | 不重试，直接返回 `PermissionDenied` |
-| `EPERM` | `deny_list` | 不重试，直接返回 `PermissionDenied` |
-| `EAGAIN` | `delay_backoff` | 应用层指数退避重试 |
-| `ECONNRESET` | `delay_backoff` | 应用层指数退避重试 |
-| `ETIMEDOUT` | `delay_backoff` | 同上 |
-| `ENOENT` | (映射) | 返回 `FileNotFound` 或 `DirectoryNotFound` |
-| `ENOSPC` | (映射) | 返回 `InsufficientSpace` |
+| 套接字 `EACCES` / `EPERM` | `PermissionDenied` / Permanent | 直接上报，SDK 允许 Retry 时也不重发 |
+| `ECONNRESET` / `ETIMEDOUT` | `Connectivity` / `Timeout`，均为 Transient | 直接上报，列举不另加网络退避 |
+| `NetworkUnreachable` / `HostUnreachable` / `NetworkDown` / `AddrNotAvailable` | 裸 I/O 或 SDK 允许 Retry、Remount 时为 `Connectivity` / Transient | 直接上报，由遍历层决定是否重连 |
+| `EAGAIN` 等其余 I/O 错误 | 按 SDK 恢复指示和具体原因分类 | 只有 `NfsRestart::Resend` 走 250 ms / 1 s / 2 s 重发预算 |
+| `NOENT` | `NotFound` | 具体按子项消失或目录句柄失效处理 |
+| `NFS3ERR_NOSPC` / `NFS4ERR_NOSPC` | `Capacity` | 直接上报 |
 
 **修改 retry 决策必须同步更新本表 + [error-taxonomy.md](error-taxonomy.md)**。
 
-**role 失败的诊断带服务端状态**（`storage/backends/nfs/protocol.rs::classify_error`）：经过
+**role 失败的诊断带服务端状态**（`crates/backend-nfs/src/backend/protocol.rs::classify_error`）：经过
 `classify_error` 的失败，服务端回了 NFSv3/v4 状态时，`NfsProtocolFailure.status` 记下 RFC 名字和含义，
 诊断是 `NFS role failed: NFS4ERR_BADOWNER (bad owner)` / `NFS session failed: NFS4ERR_BADSESSION (...)`；
 nfs-rs 包在 `OperationOutcome` 里的状态也会取出来。传输 / 客户端侧失败没有状态，诊断仍是
 `NFS role failed`。分类（class / transience）不受影响。
-元数据角色的 SETATTR（mode / owner / 时间）经 `NFSStorage::setattr_retrying` 保留服务端对 SETATTR 的
-回答，也走 `classify_error`（分类见 [error-taxonomy.md](error-taxonomy.md)）。
-**缺口**：仍走 legacy `StorageError` 再 `classify_role_error` 的路径（SETATTR 之前的 LOOKUP / re-lookup、
-xattr、namespace、staged 的多数操作）在转成字符串时丢了 nfs-rs 错误，没有状态。
+元数据角色用 `role_lookup_fh` 查找 SETATTR 所需的句柄，遇到 stale 时重查也走该入口。
+`NFSStorage::setattr_retrying` 用 `classify_mutation_error` 处理 SETATTR 本身的失败。
+读取扩展属性时，LISTXATTR 和 GETXATTR 通过 `classify_scan_read` 保留底层错误及可用的服务端状态。
 
 ## 属性与删除
 

@@ -220,9 +220,8 @@ role 的 rename（`Namespace::rename`、staged 的发布 / 指针 rename，`src/
 Permanent，`XDEV` → `Unsupported`，`NOTEMPTY` / `EXIST` / `ISDIR` / `NOTDIR` → `Conflict`，保留状态名；`STALE` /
 `BADHANDLE` / `NOENT`（并发改名）忘掉缓存重试至多 3 次，用尽按最后的回答分类（`NOENT` → `NotFound` / Permanent）。
 
-元数据角色的 SETATTR（mode / owner / 时间）也走这张表（K3b，`setattr_role`）；此前经 legacy 字符串包装，
-被拒一律是 `Protocol` / Unknown、没有状态名、也从不升为会话失败。SETATTR 之前的 LOOKUP 与 stale 重试里的
-re-lookup 仍走 legacy `classify_role_error`，失败时没有状态。
+元数据角色用 `role_lookup_fh` 完成 SETATTR 前的 LOOKUP 和 stale 后的重新查找，保留协议原因。
+SETATTR 本身（mode / owner / 时间）由 `setattr_retrying` 通过 `classify_mutation_error` 分类，保留未知写入结果。
 
 ### CIFS
 
