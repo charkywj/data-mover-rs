@@ -62,10 +62,16 @@ async fn timed_out_operation_keeps_ownership_until_backend_cleanup_finishes() {
     assert!(!abandoned.load(Ordering::SeqCst));
 }
 
+enum Scenario {
+    PendingListing,
+    ListingDenied,
+    MetadataConflict,
+    MetadataConflictThenMissing,
+}
+
 struct Fixture {
     backend: BackendKind,
-    denied: bool,
-    conflict: bool,
+    scenario: Scenario,
 }
 #[async_trait]
 impl Namespace for Fixture {
@@ -74,7 +80,7 @@ impl Namespace for Fixture {
         path: &StoragePath,
         fresh: bool,
     ) -> Result<SourceDescriptor, StorageRoleFailure> {
-        if path.as_str() == "vanished" {
+        if matches!(self.scenario, Scenario::MetadataConflictThenMissing) {
             assert!(fresh);
             return Err(StorageRoleFailure::Entry(
                 EntryOperationFailure::new(
@@ -100,7 +106,7 @@ impl Namespace for Fixture {
         ))
     }
     fn list(&self, request: ListRequest) -> ListingStream {
-        if self.denied {
+        if matches!(self.scenario, Scenario::ListingDenied) {
             ListingStream::failed(
                 request.path.clone(),
                 StorageRoleFailure::Entry(
@@ -126,7 +132,10 @@ impl Metadata for Fixture {
         path: &StoragePath,
         _: ObservationPlan,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
-        if self.conflict {
+        if matches!(
+            self.scenario,
+            Scenario::MetadataConflict | Scenario::MetadataConflictThenMissing
+        ) {
             return Err(StorageRoleFailure::Entry(
                 EntryOperationFailure::new(
                     path.clone(),
@@ -164,15 +173,8 @@ impl Metadata for Fixture {
         unreachable!()
     }
 }
-fn roles(backend: BackendKind, denied: bool) -> Storage {
-    fixture_roles(backend, denied, false)
-}
-fn fixture_roles(backend: BackendKind, denied: bool, conflict: bool) -> Storage {
-    let role = Arc::new(Fixture {
-        backend,
-        denied,
-        conflict,
-    });
+fn roles(backend: BackendKind, scenario: Scenario) -> Storage {
+    let role = Arc::new(Fixture { backend, scenario });
     let unsupported =
         CapabilityAvailability::Unsupported(UnsupportedReason::new("test only").unwrap());
     StorageBuilder::new(
@@ -198,9 +200,11 @@ async fn all_remote_backends_report_operation_timeout_without_waiting_for_native
         BackendKind::Cifs,
         BackendKind::Hdfs,
     ] {
-        let (source, signal) =
-            ScanFailureSignal::source(&roles(backend, false), Some(Duration::from_millis(20)))
-                .unwrap();
+        let (source, signal) = ScanFailureSignal::source(
+            &roles(backend, Scenario::PendingListing),
+            Some(Duration::from_millis(20)),
+        )
+        .unwrap();
         let mut session = source.traverse(TraversalRequest::new(StoragePath::root()));
         let result = timeout(Duration::from_millis(250), async {
             while session.next_item(&mut traversal_completed).await.is_some() {}
@@ -220,7 +224,7 @@ async fn all_remote_backends_report_operation_timeout_without_waiting_for_native
 async fn permission_denied_never_becomes_a_network_failure() {
     let mut traversal_completed = Vec::new();
     let (source, signal) = ScanFailureSignal::source(
-        &roles(BackendKind::Cifs, true),
+        &roles(BackendKind::Cifs, Scenario::ListingDenied),
         Some(Duration::from_millis(20)),
     )
     .unwrap();
@@ -384,7 +388,7 @@ async fn a_guarded_target_read_obeys_the_recovery_deadline() {
 
 #[tokio::test]
 async fn changed_inline_descriptor_recovers_without_reusing_stale_facts() {
-    let storage = roles(BackendKind::Cifs, false);
+    let storage = roles(BackendKind::Cifs, Scenario::PendingListing);
     let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
     let path = StoragePath::root();
     let mut original = storage
@@ -414,7 +418,7 @@ async fn changed_inline_descriptor_recovers_without_reusing_stale_facts() {
 
 #[tokio::test]
 async fn replaced_bound_identity_recovers_with_a_fresh_checkpoint_replay() {
-    let storage = fixture_roles(BackendKind::Cifs, false, true);
+    let storage = roles(BackendKind::Cifs, Scenario::MetadataConflict);
     let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
     let path = StoragePath::root();
     let identity = SourceIdentity::new(
@@ -443,7 +447,7 @@ async fn replaced_bound_identity_recovers_with_a_fresh_checkpoint_replay() {
 
 #[tokio::test]
 async fn an_unchanged_identity_conflict_does_not_prove_network_recovery() {
-    let storage = fixture_roles(BackendKind::Cifs, false, true);
+    let storage = roles(BackendKind::Cifs, Scenario::MetadataConflict);
     let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
     let path = StoragePath::root();
     let identity = storage
@@ -471,7 +475,7 @@ async fn an_unchanged_identity_conflict_does_not_prove_network_recovery() {
 
 #[tokio::test]
 async fn current_descriptor_does_not_prove_a_historical_version_changed() {
-    let storage = fixture_roles(BackendKind::Cifs, false, true);
+    let storage = roles(BackendKind::Cifs, Scenario::MetadataConflict);
     let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
     let path = StoragePath::root();
     let identity = storage
@@ -503,7 +507,7 @@ async fn current_descriptor_does_not_prove_a_historical_version_changed() {
 
 #[tokio::test]
 async fn vanished_after_a_current_identity_conflict_allows_replay() {
-    let storage = fixture_roles(BackendKind::Cifs, false, true);
+    let storage = roles(BackendKind::Cifs, Scenario::MetadataConflictThenMissing);
     let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
     let identity = SourceIdentity::new(
         BackendIdentity::new(BackendKind::Cifs, "guard-fixture").unwrap(),
@@ -513,7 +517,7 @@ async fn vanished_after_a_current_identity_conflict_allows_replay() {
     .unwrap();
     let target = RecoveryTarget {
         read: ScanRead::BoundMetadata(ObservationPlan::default(), identity),
-        path: StoragePath::new("vanished").unwrap(),
+        path: StoragePath::new("file").unwrap(),
         inline_descriptor: None,
     };
     signal.watch_recovery(
