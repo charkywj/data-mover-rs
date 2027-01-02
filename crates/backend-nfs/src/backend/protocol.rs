@@ -38,8 +38,8 @@ fn classify_failure(error: &NfsError) -> NfsProtocolFailure {
         let (class, transience) = match outcome.recovery {
             // The request got no authoritative answer. `Retry`: nfs-rs certifies sending it
             // again safe on the session it has; `Remount`: the session must be replaced.
-            // `role_failure` promotes both Connectivity failures to session scope (the role
-            // listing keeps a `Retry` after its first page to that listing, P7 C7).
+            // `role_failure` promotes Connectivity and Timeout to session scope.
+            // Only NfsRestart::Resend after the first page narrows this to the listing.
             nfs_rs::RecoveryAction::Retry | nfs_rs::RecoveryAction::Remount => {
                 let class = recovery_failure_class(error);
                 (class, Transience::Transient)

@@ -139,10 +139,9 @@ pub enum NfsRestart {
     /// The server asked to be asked again later (`NFS4ERR_DELAY`, `NFS3ERR_JUKEBOX`,
     /// `NFS4ERR_GRACE`): back off, then read anew.
     Backoff,
-    /// The request got no answer and nfs-rs certifies sending it again safe on the session it has
-    /// (`RecoveryAction::Retry`; or a bare connection reset or timeout) — unlike `Remount`, no
-    /// new session is needed. Pause briefly, then read anew; when the pauses run out after a page
-    /// is out, only this listing fails.
+    /// The SDK permits Retry and the read has no explicit disconnect, timeout, socket
+    /// routing failure or socket permission denial. Pause briefly and read again.
+    /// After a page is out, exhausted resends end only this listing.
     Resend,
     /// The server rejected the directory cookie or its verifier (`NFS3ERR_BAD_COOKIE`,
     /// `NFS4ERR_BAD_COOKIE`, `NFS4ERR_NOT_SAME`: nfs-rs `is_bad_directory_cookie`): only a read

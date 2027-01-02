@@ -16,11 +16,12 @@
 //! handle: before P7 C7 it put every listed subdirectory's handle into the process-wide handle
 //! cache, which held about 625 B per directory of a whole tree (§12.7).
 //!
-//! **Failures.** A failure the protocol says a fresh read could cure is retried: a handle that no
-//! longer holds is resolved again (at most [`MAX_RELOOKUPS`] times after the hint), a busy server
-//! is backed off within the listing's throttle budget, a transport failure nfs-rs certifies safe
-//! to resend is read anew after [`RESEND_DELAYS`], a rejected cookie is read from the start (at
-//! most [`MAX_FROM_START`] times). Before and after the first page (P7 C7c, Q18), the retry
+//! **Failures.** Resolve stale handles again (at most [`MAX_RELOOKUPS`] times after the hint).
+//! Back off on raw busy statuses within the throttle budget. Surface exhausted `ServerBusy`,
+//! explicit disconnects, timeouts, socket routing errors and socket permission denials even
+//! when the SDK allows resending. Other reads classified as `Resend` follow [`RESEND_DELAYS`].
+//! A rejected cookie restarts the read at most [`MAX_FROM_START`] times.
+//! Before and after the first page (P7 C7c, Q18), the retry
 //! retains what the failed read gathered and continues from the cookie after the last reply
 //! taken whole, with the same handle (from the start with another: a cookie means nothing on
 //! another handle), and skips every entry the listing already took ([`super::listing_resume`]);
@@ -29,8 +30,8 @@
 //! they do not know — has the directory read from its start. Every entry newly taken refills the
 //! retries. What no retry cured keeps its scope (a connectivity failure ends the session); after
 //! the first page the children read so far are handed over first and the traversal records
-//! `Interrupted`, and a transport failure safe to resend is then this listing's alone: nfs-rs
-//! certified resending it on the session it has. A listing that no longer remembers what it took
+//! `Interrupted`. Only a failure classified as `NfsRestart::Resend` is then scoped to this
+//! listing alone. A listing that no longer remembers what it took
 //! ([`super::listing_resume::MAX_REMEMBERED`]) does not retry after its first page. Before it,
 //! the listing can discard the unpublished buffer and retry from the start; remembering stays
 //! disabled and replayed entries cannot refill the retries.
@@ -64,9 +65,7 @@ type Scope = fn(&StoragePath, Operation, NfsProtocolFailure) -> StorageRoleFailu
 /// entries it newly takes — the retries `role_lookup_fh` callers have always had (`MAX_STALE_RETRIES`).
 pub(super) const MAX_RELOOKUPS: u8 = 3;
 
-/// The pauses before a listing reads its directory again after a transport failure nfs-rs
-/// certifies safe to resend, between two entries it newly takes — what the S3 listing waits before
-/// resending a page (P7 C6).
+/// Delays between `NfsRestart::Resend` attempts until the listing takes a new entry.
 pub(super) const RESEND_DELAYS: [Duration; 3] = [
     Duration::from_millis(250),
     Duration::from_secs(1),
@@ -182,8 +181,7 @@ enum Next {
     Resolve,
     /// End with this failure.
     Fail(NfsProtocolFailure),
-    /// End with this failure as this listing's alone, even when its class is a connectivity one:
-    /// nfs-rs certified resending it on the session it has.
+    /// End only this listing after a page has been handed over and resends stop.
     Interrupt(NfsProtocolFailure),
     /// The listing was cancelled or dropped meanwhile.
     Stop,
@@ -287,9 +285,7 @@ impl Restarts {
     }
 }
 
-/// How a listing ends with `failure` when it does not read again: with it, its scope kept —
-/// except a transport failure safe to resend once a page is out, which is this listing's alone
-/// (nfs-rs certified resending it on the session it has).
+/// Only `Resend` after publishing a page narrows the error to this listing.
 fn exhausted(failure: NfsReadFailure, pages: &Pages<'_>) -> Next {
     if pages.handed_over > 0 && failure.restart == NfsRestart::Resend {
         Next::Interrupt(failure.failure)

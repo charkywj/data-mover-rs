@@ -544,8 +544,8 @@ async fn a_snapshot_that_cannot_be_looked_up_fails_with_the_lookups_class() {
 
 /// A failed look that says more about the read than about the child ends the read the way a
 /// READDIRPLUS failure would, after the siblings before it: a LOOKUP whose handle — the
-/// directory's — went stale is resolved again, a transport failure nfs-rs certifies safe to
-/// resend is resent, a busy server (here answering the GETATTR) is backed off.
+/// directory's — went stale is resolved again. A timeout surfaces even if Retry is allowed.
+/// A raw busy status from GETATTR permits backoff.
 #[tokio::test]
 async fn a_lookup_failure_of_the_session_or_the_directory_ends_the_read() {
     let cases = [
@@ -753,6 +753,14 @@ fn read_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
             FailureClass::Connectivity,
         ),
         (
+            wrapped(
+                nfs_rs::RecoveryAction::Retry,
+                NfsError::Io(io::ErrorKind::WouldBlock.into()),
+            ),
+            NfsRestart::Resend,
+            FailureClass::Protocol,
+        ),
+        (
             wrapped(nfs_rs::RecoveryAction::Retry, timeout()),
             NfsRestart::Never,
             FailureClass::Timeout,
@@ -822,9 +830,8 @@ fn cookie_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
     ]
 }
 
-/// A handle that no longer names the directory is resolved again, a busy server backed off, a
-/// rejected cookie read from the start. Surface a transport failure even when the SDK
-/// permits resending the read. Check both the restart decision and the reported class.
+/// Check restart decisions and error classes together. Retry permits a resend for WouldBlock.
+/// Explicit disconnects, timeouts, socket routing failures and permission denials surface directly.
 #[test]
 fn a_read_failure_says_what_reading_anew_could_do() {
     for (error, restart, class) in read_failure_cases()
