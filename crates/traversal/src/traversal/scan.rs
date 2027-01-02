@@ -51,7 +51,9 @@ enum ScanRead {
         root: Option<bool>,
         page_hint: NonZeroUsize,
     },
-    Stat,
+    Stat {
+        fresh: bool,
+    },
     ReadLink,
     InlineMetadata(ObservationPlan),
     Metadata(ObservationPlan),
@@ -581,13 +583,16 @@ impl Namespace for GuardedNamespace {
     ) -> std::result::Result<SourceDescriptor, StorageRoleFailure> {
         let inner = self.inner.clone();
         let owned_path = path.clone();
+        let read = ScanRead::Stat { fresh };
         let value = self
             .guard
-            .operation(&ScanRead::Stat, path, async move {
-                inner.stat(&owned_path, fresh).await
-            })
+            .operation(
+                &read,
+                path,
+                async move { inner.stat(&owned_path, fresh).await },
+            )
             .await?;
-        self.guard.record_success(&ScanRead::Stat, path, false);
+        self.guard.record_success(&read, path, false);
         Ok(value)
     }
     fn list(&self, request: ListRequest) -> ListingStream {

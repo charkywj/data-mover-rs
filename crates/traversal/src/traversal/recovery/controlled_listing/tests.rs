@@ -27,6 +27,9 @@ struct Fixture {
     on_list: RwLock<Option<MetadataCapabilities>>,
     on_observe: RwLock<Option<MetadataCapabilities>>,
     observed_plan: RwLock<Option<ObservationPlan>>,
+    observed_path: RwLock<Option<StoragePath>>,
+    fresh_path: RwLock<Option<StoragePath>>,
+    inline_plan: RwLock<Option<ObservationPlan>>,
     observation: RwLock<Option<Result<MetadataObservations, StorageRoleFailure>>>,
     pages: Vec<Result<ListingPage, StorageRoleFailure>>,
     replace_after: Option<usize>,
@@ -54,6 +57,7 @@ impl Namespace for Fixture {
     ) -> Result<SourceDescriptor, StorageRoleFailure> {
         if fresh {
             self.fresh_stats.fetch_add(1, Ordering::Relaxed);
+            *self.fresh_path.write() = Some(path.clone());
             if self.stall.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
@@ -135,8 +139,9 @@ impl Metadata for Fixture {
     fn observe_listed(
         &self,
         descriptor: &SourceDescriptor,
-        _: ObservationPlan,
+        plan: ObservationPlan,
     ) -> Option<Result<MetadataObservations, StorageRoleFailure>> {
+        *self.inline_plan.write() = Some(plan);
         if self.observation.read().is_some() {
             return None;
         }
@@ -222,9 +227,10 @@ impl Metadata for Fixture {
 
     async fn observe(
         &self,
-        _: &StoragePath,
+        path: &StoragePath,
         plan: ObservationPlan,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
+        *self.observed_path.write() = Some(path.clone());
         *self.observed_plan.write() = Some(plan);
         if let Some(next) = self.on_observe.write().take() {
             *self.capabilities.write() = next;
@@ -270,6 +276,9 @@ fn fixture_with_capabilities(
         on_list: RwLock::new(None),
         on_observe: RwLock::new(None),
         observed_plan: RwLock::new(None),
+        observed_path: RwLock::new(None),
+        fresh_path: RwLock::new(None),
+        inline_plan: RwLock::new(None),
         observation: RwLock::new(None),
         pages,
         replace_after,

@@ -26,27 +26,26 @@ impl RecoveryTarget {
     // The failed plan came from a different role. Keep the identity/version binding
     // for every remaining call. If none applies, still verify the same path remotely.
     pub(in crate::traversal) fn apply_capabilities(&mut self, caps: MetadataCapabilities) {
-        let (ScanRead::Metadata(plan)
+        let inline = matches!(self.read, ScanRead::InlineMetadata(_));
+        let (ScanRead::InlineMetadata(plan)
+        | ScanRead::Metadata(plan)
         | ScanRead::BoundMetadata(plan, _)
         | ScanRead::CopyMetadata(plan, _)
         | ScanRead::VersionMetadata(plan, _, _)) = &mut self.read
         else {
             return;
         };
-        if !plan.permits_io() {
-            return;
-        }
         for family in MetadataFamily::ALL {
-            match (plan.mode(family), caps.support(family)) {
-                (ObservationMode::BestEffort, ObservationSupport::Unsupported)
-                | (_, ObservationSupport::NotApplicable) => {
-                    *plan = plan.with(family, ObservationMode::Omit);
-                }
-                _ => {}
+            // Admission has already rejected an unsupported Required family.
+            if matches!(
+                caps.support(family),
+                ObservationSupport::Unsupported | ObservationSupport::NotApplicable
+            ) {
+                *plan = plan.with(family, ObservationMode::Omit);
             }
         }
-        if !plan.permits_io() {
-            self.read = ScanRead::Stat;
+        if *plan == ObservationPlan::default() || (!inline && !plan.permits_io()) {
+            self.read = ScanRead::Stat { fresh: true };
         }
     }
 
@@ -92,7 +91,7 @@ impl RecoveryTarget {
     ) -> Result<(), StorageRoleFailure> {
         let path = &self.path;
         match &self.read {
-            ScanRead::Stat => namespace.stat(path, true).await.map(|_| ()),
+            ScanRead::Stat { fresh } => namespace.stat(path, *fresh).await.map(|_| ()),
             ScanRead::ReadLink => namespace.read_link(path).await.map(|_| ()),
             ScanRead::Listing {
                 page,
@@ -126,7 +125,7 @@ impl RecoveryTarget {
         metadata: &GuardedMetadata,
         plan: ObservationPlan,
     ) -> Result<(), StorageRoleFailure> {
-        let descriptor = namespace.stat(&self.path, false).await?;
+        let descriptor = namespace.stat(&self.path, true).await?;
         let matches = self.inline_descriptor.as_ref().is_some_and(|original| {
             original.source_identity == descriptor.source_identity
                 && original.version == descriptor.version
@@ -140,6 +139,9 @@ impl RecoveryTarget {
         }
         match metadata.observe_listed(&descriptor, plan) {
             Some(result) if matches => result.map(|_| ()),
+            // None is a valid answer from an inline role. The fresh stat above
+            // verified connectivity; replay will decide if more I/O is needed.
+            None if matches => Ok(()),
             _ => Err(super::stopped_failure(
                 self.read.operation(),
                 RemoteScanFailureKind::ConnectionLost,

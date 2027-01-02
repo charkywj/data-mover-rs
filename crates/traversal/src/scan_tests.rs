@@ -36,13 +36,17 @@ async fn timed_out_operation_keeps_ownership_until_backend_cleanup_finishes() {
     let done = finished.clone();
     let signal = ScanFailureSignal::new(BackendKind::Cifs, Some(Duration::from_millis(10)));
     let result = signal
-        .operation(&ScanRead::Stat, &StoragePath::root(), async move {
-            let resource = evidence;
-            release.notified().await;
-            resource.closed.store(true, Ordering::SeqCst);
-            done.notify_one();
-            Ok(())
-        })
+        .operation(
+            &ScanRead::Stat { fresh: false },
+            &StoragePath::root(),
+            async move {
+                let resource = evidence;
+                release.notified().await;
+                resource.closed.store(true, Ordering::SeqCst);
+                done.notify_one();
+                Ok(())
+            },
+        )
         .await;
     assert!(result.is_err());
     assert!(
@@ -232,7 +236,7 @@ async fn already_failed_notification_preserves_the_first_failure() {
         None,
     );
     signal.record(
-        &ScanRead::Stat,
+        &ScanRead::Stat { fresh: false },
         &StoragePath::root(),
         RemoteScanFailureKind::OperationTimedOut,
         None,
@@ -327,7 +331,7 @@ async fn a_guarded_target_read_obeys_the_recovery_deadline() {
     let budget = RecoveryBudget::new(Instant::now() + Duration::from_millis(80));
     signal.watch_recovery(
         RecoveryTarget {
-            read: ScanRead::Stat,
+            read: ScanRead::Stat { fresh: false },
             path: StoragePath::root(),
             inline_descriptor: None,
         },
@@ -340,11 +344,15 @@ async fn a_guarded_target_read_obeys_the_recovery_deadline() {
     let guarded = signal.clone();
     let call = tokio::spawn(async move {
         guarded
-            .operation(&ScanRead::Stat, &StoragePath::root(), async move {
-                started.notify_one();
-                done.notified().await;
-                Ok(())
-            })
+            .operation(
+                &ScanRead::Stat { fresh: false },
+                &StoragePath::root(),
+                async move {
+                    started.notify_one();
+                    done.notified().await;
+                    Ok(())
+                },
+            )
             .await
     });
     ready.notified().await;

@@ -644,15 +644,50 @@ async fn ordinary_probe_prunes_unavailable_acl_and_still_verifies_the_failed_pat
             assert_eq!(status.counters().reconnect_attempts, 1);
             assert_eq!(status.counters().successful_recoveries, 1);
             assert_eq!(roles.listings.load(Ordering::Relaxed), 1);
+            let file = Some(StoragePath::new("file").unwrap());
             if remaining == ObservationMode::InlineOnly {
+                assert_eq!(*roles.fresh_path.read(), file);
                 assert!(roles.observed_plan.read().is_none());
                 assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
             } else {
+                assert_eq!(*roles.observed_path.read(), file);
                 assert_eq!(
                     *roles.observed_plan.read(),
                     Some(ObservationPlan::default().with_timestamps(remaining))
                 );
             }
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unavailable_inline_acl_probes_the_original_path_without_the_old_plan() {
+    for support in [
+        ObservationSupport::Unsupported,
+        ObservationSupport::NotApplicable,
+    ] {
+        let before = supported().with(MetadataFamily::Acl, ObservationSupport::Supported);
+        let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, before);
+        old.fail_inline.store(true, Ordering::Relaxed);
+        let (new, roles) =
+            fixture_with_capabilities(vec![], None, supported().with(MetadataFamily::Acl, support));
+        // This role cannot answer observe_listed, which is a valid implementation.
+        *roles.observation.write() = Some(Ok(MetadataObservations::default()));
+        let request = TraversalRequest::new(StoragePath::root())
+            .observation_plan(ObservationPlan::default().with_acl(ObservationMode::BestEffort));
+        let (mut session, status) =
+            recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+        while session.next_item(&mut Vec::new()).await.is_some() {}
+        let result = session.finish().await;
+        assert_eq!(status.counters().reconnect_attempts, 1);
+        assert!(matches!(result, Ok(TraversalOutcome::Completed(_))));
+        assert_eq!(status.counters().successful_recoveries, 1);
+        assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *roles.fresh_path.read(),
+            Some(StoragePath::new("file").unwrap())
+        );
+        assert!(roles.inline_plan.read().is_none());
+        assert!(roles.observed_plan.read().is_none());
     }
 }
