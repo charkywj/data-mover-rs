@@ -8,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::{Result, Script};
+use super::{NETWORK_FAILURES, Result, Script};
 use crate::model::{
     BackendIdentity, BackendKind, EntryKind, ExtendedAttribute, FailureClass, IdentityStrength,
     ObservationMode, ObservationPlan, OwnershipMode, SourceIdentity, StoragePath,
@@ -307,11 +307,11 @@ fn class(cause: &NamespaceReadCause) -> Option<FailureClass> {
 #[tokio::test(start_paused = true)]
 async fn strong_helper_faults_preserve_typed_first_last_causes_and_recovery_window() -> Result {
     for requested in [Some(plan()), None] {
-        for (kind, expected) in [(1, FailureClass::Connectivity), (2, FailureClass::Timeout)] {
+        for (kind, expected) in NETWORK_FAILURES {
             for stage in 0..=3 {
                 let (storage, names, _) = fixture()?;
                 names.calls.denied_stage.store(stage, Ordering::Release);
-                names.calls.error_kind.store(kind, Ordering::Release);
+                names.calls.error_kind.set(kind).unwrap();
                 let start = tokio::time::Instant::now();
                 let result = read_namespace_entry(
                     &storage,

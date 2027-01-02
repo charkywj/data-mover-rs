@@ -1,8 +1,9 @@
 //! Production strong lookup against a controllable three-operation SDK boundary.
 #![allow(clippy::unwrap_used)]
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{
-    Mutex,
+    Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Duration;
@@ -26,7 +27,7 @@ struct Script {
     stall_stage: AtomicUsize,
     delay_ms: AtomicU64,
     without_attrs: AtomicBool,
-    error_kind: AtomicUsize,
+    error_kind: OnceLock<ErrorKind>,
     calls: Mutex<Vec<String>>,
     scope: Bytes,
 }
@@ -41,7 +42,7 @@ impl Script {
             stall_stage: AtomicUsize::new(usize::MAX),
             delay_ms: AtomicU64::new(0),
             without_attrs: AtomicBool::new(false),
-            error_kind: AtomicUsize::new(0),
+            error_kind: OnceLock::new(),
             calls: Mutex::new(Vec::new()),
             scope: Bytes::copy_from_slice(uuid::Uuid::new_v4().as_bytes()),
         }
@@ -64,11 +65,9 @@ impl Script {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
         if self.denied_stage.load(Ordering::Acquire) == stage {
-            return Err(match self.error_kind.load(Ordering::Acquire) {
-                1 => NfsError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
-                2 => NfsError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut)),
-                3 => NfsError::Io(std::io::ErrorKind::NetworkUnreachable.into()),
-                _ => NfsError::Nfs3(Nfs3ErrorCode::NFS3ERR_ACCES),
+            return Err(match self.error_kind.get() {
+                Some(kind) => NfsError::Io((*kind).into()),
+                None => NfsError::Nfs3(Nfs3ErrorCode::NFS3ERR_ACCES),
             });
         }
         if self.missing_stage.load(Ordering::Acquire) == stage {
@@ -309,18 +308,20 @@ async fn strong_chain_uses_canonical_root_once_then_bound_handle_and_keeps_uncha
 #[path = "namespace_lookup_helper_tests.rs"]
 mod helper_tests;
 
+const NETWORK_FAILURES: [(ErrorKind, FailureClass); 3] = [
+    (ErrorKind::ConnectionReset, FailureClass::Connectivity),
+    (ErrorKind::TimedOut, FailureClass::Timeout),
+    (ErrorKind::NetworkUnreachable, FailureClass::Connectivity),
+];
+
 #[tokio::test]
 async fn strong_chain_preserves_network_causes_at_root_and_each_relative_lookup() -> Result {
-    for (kind, class) in [
-        (1, FailureClass::Connectivity),
-        (2, FailureClass::Timeout),
-        (3, FailureClass::Connectivity),
-    ] {
+    for (kind, class) in NETWORK_FAILURES {
         for stage in 0..=3 {
             let calls = Script::new();
             calls.warm();
             calls.denied_stage.store(stage, Ordering::Release);
-            calls.error_kind.store(kind, Ordering::Release);
+            calls.error_kind.set(kind).unwrap();
             let error = calls
                 .strong(&StoragePath::new("a/b/file")?)
                 .await
