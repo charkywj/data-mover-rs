@@ -35,6 +35,49 @@ fn probe_denials() -> [(StorageRoleFailure, FailureClass); 2] {
     ]
 }
 
+async fn drain(
+    mut session: TraversalSession,
+) -> (u64, Result<TraversalOutcome, TraversalTerminalFailure>) {
+    let mut resumed = 0;
+    while let Some(item) = session.next_item(&mut Vec::new()).await {
+        if matches!(item, TraversalItem::Resumed(_)) {
+            resumed += 1;
+        }
+    }
+    let result = session.finish().await;
+    (resumed, result)
+}
+
+async fn check_probe(
+    initial: &Storage,
+    new: Storage,
+    request: TraversalRequest,
+    refusal: Option<(FailureClass, Operation)>,
+) {
+    let (session, status) =
+        recoverable_traversal(initial, request, policy(), reconnect(new)).unwrap();
+    let (resumed, result) = drain(session).await;
+    if let Some((class, operation)) = refusal {
+        assert!(
+            matches!(result, Err(TraversalTerminalFailure::Session(ref e))
+            if e.class() == class && e.operation() == operation && e.transience() == Transience::Permanent),
+            "{result:?}"
+        );
+    } else {
+        assert!(
+            matches!(result, Ok(TraversalOutcome::Completed(_))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(status.counters().reconnect_attempts, 1);
+    assert_eq!(
+        status.counters().successful_recoveries,
+        u64::from(refusal.is_none())
+    );
+    assert_eq!(resumed, u64::from(refusal.is_none()));
+    assert!(status.failure_signal().failure().is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn ordinary_probe_prunes_unavailable_acl_and_still_verifies_the_failed_path() {
     for remaining in [ObservationMode::InlineOnly, ObservationMode::BestEffort] {
@@ -49,16 +92,7 @@ async fn ordinary_probe_prunes_unavailable_acl_and_still_verifies_the_failed_pat
                 .with_acl(ObservationMode::BestEffort)
                 .with_timestamps(remaining);
             let request = modified_request().observation_plan(plan);
-            let (mut session, status) =
-                recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
-            while session.next_item(&mut Vec::new()).await.is_some() {}
-            let result = session.finish().await;
-            assert!(
-                matches!(result, Ok(TraversalOutcome::Completed(_))),
-                "{result:?}"
-            );
-            assert_eq!(status.counters().reconnect_attempts, 1);
-            assert_eq!(status.counters().successful_recoveries, 1);
+            check_probe(&initial, new, request, None).await;
             assert_eq!(roles.listings.load(Ordering::Relaxed), 1);
             let file = Some(StoragePath::new("file").unwrap());
             if remaining == ObservationMode::InlineOnly {
@@ -88,13 +122,7 @@ async fn unavailable_inline_acl_probes_the_original_path_without_the_old_plan() 
         *roles.observation.write() = Some(Ok(MetadataObservations::default()));
         let request = TraversalRequest::new(StoragePath::root())
             .observation_plan(ObservationPlan::default().with_acl(ObservationMode::BestEffort));
-        let (mut session, status) =
-            recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
-        while session.next_item(&mut Vec::new()).await.is_some() {}
-        let result = session.finish().await;
-        assert_eq!(status.counters().reconnect_attempts, 1);
-        assert!(matches!(result, Ok(TraversalOutcome::Completed(_))));
-        assert_eq!(status.counters().successful_recoveries, 1);
+        check_probe(&initial, new, request, None).await;
         assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
         assert_eq!(
             *roles.fresh_path.read(),
@@ -116,33 +144,16 @@ async fn permanent_probe_denial_is_not_retried_as_the_original_disconnect() {
                 .with_acl(ObservationMode::BestEffort)
                 .with_timestamps(ObservationMode::InlineOnly),
         );
-        let (mut session, status) =
-            recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
-        while let Some(item) = session.next_item(&mut Vec::new()).await {
-            assert!(!matches!(item, TraversalItem::Resumed(_)));
-        }
-        let result = session.finish().await;
-        assert_eq!(status.counters().reconnect_attempts, 1);
-        assert_eq!(status.counters().successful_recoveries, 0);
-        assert!(
-            matches!(result, Err(TraversalTerminalFailure::Session(ref e))
-            if e.class() == class && e.operation() == Operation::Observe && e.transience()==Transience::Permanent),
-            "{result:?}"
-        );
+        check_probe(&initial, new, request, Some((class, Operation::Observe))).await;
         assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
         assert_eq!(
             *roles.fresh_path.read(),
             Some(StoragePath::new("file").unwrap())
         );
-        assert!(status.failure_signal().failure().is_none());
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn probe_throttling_cannot_mask_a_permanent_metadata_denial() {
-    let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
-    *old.observation.write() = Some(Err(network_failure()));
-    let (new, roles) = fixture_with_capabilities(vec![], None, supported());
+fn mixed_observation() -> MetadataObservations {
     let mixed = MetadataObservationParts {
         acl: MetadataObservation::Failed {
             class: FailureClass::Throttled,
@@ -158,25 +169,209 @@ async fn probe_throttling_cannot_mask_a_permanent_metadata_denial() {
         },
         ..Default::default()
     };
-    *roles.observation.write() = Some(Ok(mixed.build().unwrap()));
-    let request = TraversalRequest::new(StoragePath::root()).observation_plan(
+    mixed.build().unwrap()
+}
+
+fn mixed_request() -> TraversalRequest {
+    TraversalRequest::new(StoragePath::root()).observation_plan(
         ObservationPlan::default()
             .with_acl(ObservationMode::BestEffort)
             .with_xattrs(ObservationMode::BestEffort)
             .with_tags(ObservationMode::BestEffort),
-    );
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn probe_throttling_cannot_mask_a_permanent_metadata_denial() {
+    let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
+    *old.observation.write() = Some(Err(network_failure()));
+    let (new, roles) = fixture_with_capabilities(vec![], None, supported());
+    *roles.observation.write() = Some(Ok(mixed_observation()));
+    let request = mixed_request();
+    check_probe(
+        &initial,
+        new,
+        request,
+        Some((FailureClass::PermissionDenied, Operation::Observe)),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_probe_keeps_a_denial_from_a_disconnected_listing_page() {
+    let (initial, _) = fixture(vec![Err(network_failure())], None);
+    let (new, _) = fixture(vec![Ok(mixed_page())], None);
+    let request = TraversalRequest::new(StoragePath::root());
+    check_probe(
+        &initial,
+        new,
+        request,
+        Some((FailureClass::PermissionDenied, Operation::Traverse)),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deliverable_best_effort_failure_is_not_a_session_refusal() {
+    let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
+    *old.observation.write() = Some(Err(network_failure()));
+    let (new, roles) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
+    let observed = MetadataObservationParts {
+        acl: MetadataObservation::Failed {
+            class: FailureClass::PermissionDenied,
+            transience: Transience::Permanent,
+        },
+        ..Default::default()
+    };
+    *roles.observation.write() = Some(Ok(observed.build().unwrap()));
+    let request = TraversalRequest::new(StoragePath::root())
+        .observation_plan(ObservationPlan::default().with_acl(ObservationMode::BestEffort));
     let (mut session, status) =
         recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+    let mut delivered = false;
     while let Some(item) = session.next_item(&mut Vec::new()).await {
-        assert!(!matches!(item, TraversalItem::Resumed(_)));
+        if let TraversalItem::Entry(entry) = item
+            && entry.path().as_str() == "file"
+        {
+            assert!(matches!(
+                entry.metadata().acl(),
+                MetadataObservation::Failed {
+                    class: FailureClass::PermissionDenied,
+                    ..
+                }
+            ));
+            delivered = true;
+        }
     }
-    let result = session.finish().await;
+    assert!(delivered);
+    assert!(matches!(
+        session.finish().await,
+        Ok(TraversalOutcome::Completed(_))
+    ));
+    assert_eq!(status.counters().successful_recoveries, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_mixed_refusal_survives_a_clean_replacement() {
+    for operation in [Operation::Traverse, Operation::Observe] {
+        let response = if operation == Operation::Traverse {
+            mixed_page()
+        } else {
+            page(&["file"])
+        };
+        let (initial, roles) = fixture_with_capabilities(vec![Ok(response)], None, supported());
+        *roles.observation.write() = Some(Ok(mixed_observation()));
+        let (new, _) = fixture_with_capabilities(vec![], None, supported());
+        for window in [Duration::ZERO, policy().recovery_window] {
+            let mut recovery = policy();
+            recovery.recovery_window = window;
+            assert_original_refusal(
+                &initial,
+                new.clone(),
+                (operation, FailureClass::PermissionDenied),
+                0,
+                recovery,
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_replay_cannot_erase_a_new_mixed_refusal() {
+    let (initial, _) = fixture_with_capabilities(vec![Err(network_failure())], None, supported());
+    let (new, _) =
+        fixture_with_capabilities(vec![Ok(page(&[])), Ok(mixed_page())], None, supported());
+    assert_original_refusal(
+        &initial,
+        new,
+        (Operation::Traverse, FailureClass::PermissionDenied),
+        1,
+        policy(),
+    )
+    .await;
+}
+
+async fn assert_original_refusal(
+    initial: &Storage,
+    new: Storage,
+    (operation, class): (Operation, FailureClass),
+    recoveries: u64,
+    recovery: TraversalRecoveryPolicy,
+) {
+    let (session, status) =
+        recoverable_traversal(initial, mixed_request(), recovery, reconnect(new)).unwrap();
+    let (resumed, result) = drain(session).await;
     assert!(
         matches!(result, Err(TraversalTerminalFailure::Session(ref e))
-        if e.class() == FailureClass::PermissionDenied),
+        if e.class() == class && e.operation() == operation),
         "{result:?}"
     );
-    assert_eq!(status.counters().reconnect_attempts, 1);
-    assert_eq!(status.counters().successful_recoveries, 0);
+    assert_eq!(status.counters().reconnect_attempts, recoveries);
+    assert_eq!(status.counters().successful_recoveries, recoveries);
+    assert_eq!(resumed, recoveries);
     assert!(status.failure_signal().failure().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_named_missing_children_may_be_ignored_on_a_disconnected_page() {
+    use crate::storage::listing::ChildFailure;
+    for named in [false, true] {
+        let root = StoragePath::root();
+        let mut mixed = mixed_page();
+        mixed.failures.pop();
+        let missing = if named {
+            ChildFailure::vanished(&root, "gone").unwrap()
+        } else {
+            let failure = EntryOperationFailure::new(
+                root.clone(),
+                Operation::Traverse,
+                FailureClass::NotFound,
+                Transience::Permanent,
+                "directory read failed",
+            )
+            .unwrap();
+            ChildFailure::from_failure(&root, failure)
+        };
+        mixed.push_failure(missing);
+        let (initial, _) = fixture(vec![Ok(mixed)], None);
+        let (new, _) = fixture(vec![Ok(page(&[]))], None);
+        let (session, status) = recoverable_traversal(
+            &initial,
+            TraversalRequest::new(root),
+            policy(),
+            reconnect(new),
+        )
+        .unwrap();
+        let (resumed, result) = drain(session).await;
+        if named {
+            assert!(
+                matches!(result, Ok(TraversalOutcome::Completed(_))),
+                "{result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(TraversalTerminalFailure::Session(ref e))
+                if e.class() == FailureClass::NotFound),
+                "{result:?}"
+            );
+        }
+        assert_eq!(resumed, u64::from(named));
+        assert_eq!(status.counters().reconnect_attempts, u64::from(named));
+        assert!(status.failure_signal().failure().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_inline_denial_invalidates_an_earlier_retryable_fault() {
+    for (name, class) in [
+        ("denied-inline", FailureClass::PermissionDenied),
+        ("timeout-inline", FailureClass::Timeout),
+    ] {
+        for names in [["busy-inline", name], [name, "busy-inline"]] {
+            let (initial, _) = fixture_with_capabilities(vec![Ok(page(&names))], None, supported());
+            let (new, _) = fixture_with_capabilities(vec![], None, supported());
+            assert_original_refusal(&initial, new, (Operation::Observe, class), 0, policy()).await;
+        }
+    }
 }

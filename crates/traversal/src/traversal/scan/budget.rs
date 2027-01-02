@@ -25,9 +25,15 @@ enum State {
 }
 
 impl RecoveryBudget {
-    pub(in crate::traversal) fn new(deadline: Instant) -> Self {
+    pub(in crate::traversal) fn new(
+        deadline: Instant,
+        refusal: Option<TraversalTerminalFailure>,
+    ) -> Self {
+        // The original response precedes the recovery clock. A zero window
+        // rules out reconnecting but cannot erase an already known refusal.
+        let initial = refusal.map_or(State::Active(deadline), State::Refused);
         Self(Arc::new(Shared {
-            state: Mutex::new(State::Active(deadline)),
+            state: Mutex::new(initial),
             changed: Notify::new(),
         }))
     }

@@ -341,7 +341,7 @@ fn retained_metadata_network_errors_cannot_be_silently_skipped() {
 #[tokio::test]
 async fn a_guarded_target_read_obeys_the_recovery_deadline() {
     let signal = ScanFailureSignal::new(BackendKind::Cifs, None);
-    let budget = RecoveryBudget::new(Instant::now() + Duration::from_millis(80));
+    let budget = RecoveryBudget::new(Instant::now() + Duration::from_millis(80), None);
     signal.watch_recovery(
         RecoveryTarget {
             read: ScanRead::Stat { fresh: false },
@@ -401,7 +401,7 @@ async fn changed_inline_descriptor_recovers_without_reusing_stale_facts() {
     };
     signal.watch_recovery(
         target.clone(),
-        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1), None),
     );
     assert!(
         target
@@ -430,7 +430,7 @@ async fn replaced_bound_identity_recovers_with_a_fresh_checkpoint_replay() {
     };
     signal.watch_recovery(
         target.clone(),
-        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1), None),
     );
     assert!(
         target
@@ -460,7 +460,7 @@ async fn an_unchanged_identity_conflict_does_not_prove_network_recovery() {
     };
     signal.watch_recovery(
         target.clone(),
-        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1), None),
     );
     assert!(matches!(
         target.probe(&storage, &signal, CancellationToken::new()).await,
@@ -492,7 +492,7 @@ async fn current_descriptor_does_not_prove_a_historical_version_changed() {
     };
     signal.watch_recovery(
         target.clone(),
-        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1), None),
     );
     assert!(matches!(
         target.probe(&storage, &signal, CancellationToken::new()).await,
@@ -518,7 +518,7 @@ async fn vanished_after_a_current_identity_conflict_allows_replay() {
     };
     signal.watch_recovery(
         target.clone(),
-        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1), None),
     );
     assert!(
         target

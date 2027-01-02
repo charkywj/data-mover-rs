@@ -22,7 +22,7 @@ use crate::storage::{
     StorageRoleFailure,
 };
 use crate::traversal::RemoteScanFailure;
-use crate::traversal::scan::network_kind;
+use crate::traversal::scan::{listing_failures, network_kind};
 
 /// Comparable evidence and the connection that originally reported the directory.
 #[derive(Clone, Debug)]
@@ -324,18 +324,10 @@ impl ControlledListing {
         let Some(page) = result.as_ref() else {
             return Ok(None);
         };
-        let network = page
-            .failures
-            .iter()
-            .find(|item| network_kind(item.failure.class()).is_some())
-            .map(|item| &item.failure);
+        let (network, independent) = listing_failures(page);
         let reject_multiple = deadline.is_none() && page.failures.len() > 1;
         let rejected = if verifying {
-            page.failures
-                .iter()
-                .find(|item| !item.is_vanished() && network_kind(item.failure.class()).is_none())
-                .map(|item| &item.failure)
-                .or(if reject_multiple { network } else { None })
+            independent.or(if reject_multiple { network } else { None })
         } else {
             None
         };
@@ -360,8 +352,9 @@ impl ControlledListing {
             let error = StorageRoleFailure::Entry(failure.clone());
             if reject_multiple {
                 // Keep the complete diagnostic page. Replaying it could erase independent errors.
-                let network = self.retryable(&attempt.lease, error.clone())?;
-                self.connection.reject(&attempt.lease, network, Some(error));
+                let network = self.retryable(&attempt.lease, error)?;
+                let cause = StorageRoleFailure::Entry(independent.unwrap_or(failure).clone());
+                self.connection.reject(&attempt.lease, network, Some(cause));
                 return Ok(result);
             }
             return Err(error);

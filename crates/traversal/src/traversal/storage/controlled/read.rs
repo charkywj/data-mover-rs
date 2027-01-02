@@ -195,7 +195,7 @@ where
             } => result,
         };
         if let Some(failure) = guard.failure() {
-            if let Some((reason, diagnostics)) = guard.mixed_metadata_failure() {
+            if let Some((reason, diagnostics)) = guard.mixed_failure() {
                 if let Some((_, _, facts)) = expected {
                     facts.record(diagnostics);
                 }

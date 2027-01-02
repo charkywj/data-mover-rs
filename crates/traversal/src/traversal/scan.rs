@@ -19,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     model::{
-        BackendKind, BackendSessionFailure, FailureClass, MetadataCapabilities,
-        MetadataObservations, ObservationPlan, Operation, RenameContext, SourceIdentity,
-        SourceVersion, StoragePath, SymlinkTarget, Transience,
+        BackendKind, BackendSessionFailure, EntryOperationFailure, FailureClass,
+        MetadataCapabilities, MetadataObservations, ObservationPlan, Operation, RenameContext,
+        SourceIdentity, SourceVersion, StoragePath, SymlinkTarget, Transience,
     },
     storage::{
         BackendCapabilities, CapabilityAvailability, CapabilityUnavailable,
@@ -132,6 +132,15 @@ pub struct RemoteScanFailure {
     pub source: Option<StorageRoleFailure>,
 }
 impl RemoteScanFailure {
+    pub(super) fn non_retryable_source(&self) -> Option<StorageRoleFailure> {
+        let source = self.source.as_ref()?;
+        let retryable = match source {
+            StorageRoleFailure::Entry(e) => retryable_probe(e.class(), e.transience()),
+            StorageRoleFailure::Session(e) => retryable_probe(e.class(), e.transience()),
+        };
+        (!retryable).then(|| source.clone())
+    }
+
     /// Stable error code for applications and persisted task diagnostics.
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -142,9 +151,36 @@ impl RemoteScanFailure {
     }
 }
 
-struct MixedMetadata {
-    reason: BackendSessionFailure,
+struct MixedFailure {
+    reason: StorageRoleFailure,
     diagnostics: Vec<ObservationFailure>,
+}
+
+// Inline observation can report several mixed results while preparing
+// one page. Retain at most one cause per priority, in either arrival order.
+#[derive(Default)]
+struct MixedFailures {
+    refusal: OnceLock<MixedFailure>,
+    retryable: OnceLock<MixedFailure>,
+}
+
+impl MixedFailures {
+    fn record(
+        &self,
+        class: FailureClass,
+        transience: Transience,
+        make: impl FnOnce() -> MixedFailure,
+    ) {
+        if retryable_probe(class, transience) {
+            self.retryable.get_or_init(make);
+        } else {
+            self.refusal.get_or_init(make);
+        }
+    }
+
+    fn strongest(&self) -> Option<&MixedFailure> {
+        self.refusal.get().or_else(|| self.retryable.get())
+    }
 }
 
 /// First remote failure notification, independent of buffered traversal entries.
@@ -155,8 +191,8 @@ pub struct ScanFailureSignal {
     limit: Option<Duration>,
     failed: CancellationToken,
     failure: Arc<OnceLock<DetectedFailure>>,
-    // A second, independent metadata failure prevents replay of a mixed result.
-    mixed_metadata: Arc<OnceLock<MixedMetadata>>,
+    // A second, independent failure prevents replay of a mixed result.
+    mixed: Arc<MixedFailures>,
     successful_listing: Arc<OnceLock<Instant>>,
     recovery_target: Arc<OnceLock<RecoveryRead>>,
     recovered_at: Arc<OnceLock<Instant>>,
@@ -169,7 +205,7 @@ impl ScanFailureSignal {
             native_limit: None,
             failed: CancellationToken::new(),
             failure: Arc::default(),
-            mixed_metadata: Arc::default(),
+            mixed: Arc::default(),
             successful_listing: Arc::default(),
             recovery_target: Arc::default(),
             recovered_at: Arc::default(),
@@ -295,13 +331,19 @@ impl ScanFailureSignal {
         error: StorageRoleFailure,
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> StorageRoleFailure {
-        let class = match &error {
-            StorageRoleFailure::Session(failure) => failure.class(),
-            StorageRoleFailure::Entry(failure) => failure.class(),
+        let (class, transience) = match &error {
+            StorageRoleFailure::Session(failure) => (failure.class(), failure.transience()),
+            StorageRoleFailure::Entry(failure) => (failure.class(), failure.transience()),
         };
         let Some(kind) = network_kind(class) else {
             return error;
         };
+        if !retryable_probe(class, transience) {
+            self.mixed.record(class, transience, || MixedFailure {
+                reason: error.clone(),
+                diagnostics: Vec::new(),
+            });
+        }
         self.record(read, path, kind, Some(error), inline_descriptor);
         stopped_failure(read.operation(), kind)
     }
@@ -312,18 +354,20 @@ impl ScanFailureSignal {
         path: &StoragePath,
         page: Option<ListingPage>,
     ) -> Result<Option<ListingPage>, StorageRoleFailure> {
-        if let Some(failure) = page.as_ref().and_then(|page| {
-            page.failures.iter().find(|error| {
-                matches!(
-                    error.failure.class(),
-                    FailureClass::Connectivity | FailureClass::Timeout
-                )
-            })
-        }) {
+        if let Some(listing) = &page
+            && let (Some(failure), independent) = listing_failures(listing)
+        {
+            if let Some(refusal) = independent {
+                self.mixed
+                    .record(refusal.class(), refusal.transience(), || MixedFailure {
+                        reason: StorageRoleFailure::Entry(refusal.clone()),
+                        diagnostics: Vec::new(),
+                    });
+            }
             return Err(self.normalize_error(
                 read,
                 path,
-                StorageRoleFailure::Entry(failure.failure.clone()),
+                StorageRoleFailure::Entry(failure.clone()),
                 None,
             ));
         }
@@ -332,15 +376,14 @@ impl ScanFailureSignal {
         Ok(page)
     }
 
-    pub(super) fn mixed_metadata_failure(
-        &self,
-    ) -> Option<(StorageRoleFailure, Vec<ObservationFailure>)> {
-        self.mixed_metadata.get().map(|mixed| {
-            (
-                StorageRoleFailure::Session(mixed.reason.clone()),
-                mixed.diagnostics.clone(),
-            )
-        })
+    pub(super) fn mixed_refusal(&self) -> Option<StorageRoleFailure> {
+        self.mixed.refusal.get().map(|mixed| mixed.reason.clone())
+    }
+
+    pub(super) fn mixed_failure(&self) -> Option<(StorageRoleFailure, Vec<ObservationFailure>)> {
+        self.mixed
+            .strongest()
+            .map(|mixed| (mixed.reason.clone(), mixed.diagnostics.clone()))
     }
 
     fn checked_metadata(
@@ -350,18 +393,11 @@ impl ScanFailureSignal {
         observations: MetadataObservations,
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
-        let network = observations
-            .failures()
-            .filter(|f| network_kind(f.class).is_some())
-            .min_by_key(|f| retryable_probe(f.class, f.transience));
+        let (network, independent) =
+            scan_failures(observations.failures(), |f| (f.class, f.transience));
         if let Some(failure) = network {
-            // Family order must not let temporary throttling hide a denial.
-            if let Some(other) = observations
-                .failures()
-                .filter(|f| network_kind(f.class).is_none())
-                .min_by_key(|f| retryable_probe(f.class, f.transience))
-            {
-                self.mixed_metadata.get_or_init(|| {
+            if let Some(other) = independent {
+                self.mixed.record(other.class, other.transience, || {
                     let version = match read {
                         ScanRead::VersionMetadata(_, version, _) => version.clone(),
                         _ => inline_descriptor
@@ -386,8 +422,8 @@ impl ScanFailureSignal {
                         "independent metadata failure during remote observation",
                     )
                     .unwrap_or_else(|_| unreachable!("static observation diagnostic"));
-                    MixedMetadata {
-                        reason,
+                    MixedFailure {
+                        reason: StorageRoleFailure::Session(reason),
                         diagnostics,
                     }
                 });
@@ -501,6 +537,48 @@ impl<F: Future + Send + 'static> Drop for RetainedOperation<F> {
             }));
         }
     }
+}
+
+pub(super) fn listing_failures(
+    page: &ListingPage,
+) -> (
+    Option<&EntryOperationFailure>,
+    Option<&EntryOperationFailure>,
+) {
+    scan_failures(
+        page.failures
+            .iter()
+            .filter(|child| !child.is_vanished())
+            .map(|child| &child.failure),
+        |f| (f.class(), f.transience()),
+    )
+}
+
+/// The first transport fault starts the window and drives its notification.
+/// Separately retain the strongest reason why replay would be unsafe.
+fn scan_failures<T: Copy>(
+    failures: impl Iterator<Item = T>,
+    classify: impl Fn(&T) -> (FailureClass, Transience),
+) -> (Option<T>, Option<T>) {
+    let mut first = None;
+    let mut refused = None;
+    let mut permanent_network = None;
+    let mut other = None;
+    for failure in failures {
+        let (class, transience) = classify(&failure);
+        let retryable = retryable_probe(class, transience);
+        if network_kind(class).is_some() {
+            first.get_or_insert(failure);
+            if !retryable {
+                permanent_network.get_or_insert(failure);
+            }
+        } else if retryable {
+            other.get_or_insert(failure);
+        } else {
+            refused.get_or_insert(failure);
+        }
+    }
+    (first, refused.or(permanent_network).or(other))
 }
 
 pub(super) fn retryable_probe(class: FailureClass, transience: Transience) -> bool {

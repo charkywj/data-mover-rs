@@ -6,7 +6,7 @@ use tokio::sync::oneshot;
 use tokio::time::sleep;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::failure::{permanent_connect_failure, permanent_probe_failure, setup_failure};
+use super::failure::{non_retryable_connect_failure, scan_refusal, setup_failure};
 use super::{Ready, RecoveryCounters, TraversalReconnect, TraversalRecoveryState, Window};
 use crate::model::MetadataCapabilities;
 use crate::storage::{BackendConnectError, Storage};
@@ -96,7 +96,7 @@ impl ProbeContext {
         let storage = match connected {
             Ok(storage) => storage,
             Err(error) => {
-                return match permanent_connect_failure(error) {
+                return match non_retryable_connect_failure(error) {
                     Some(failure) => Err(TraversalTerminalFailure::Session(failure)),
                     None => Ok(None),
                 };
@@ -143,15 +143,9 @@ impl ProbeContext {
                 Ok(verified && guard.failure().is_none() && !self.window.budget.is_exhausted())
             }
             Err(error) => {
-                let refusal = guard
-                    .mixed_metadata_failure()
-                    .and_then(|(cause, _)| permanent_probe_failure(cause))
-                    .or_else(|| {
-                        let cause = guard.failure().and_then(|failure| failure.source);
-                        permanent_probe_failure(cause.unwrap_or(error))
-                    });
-                match refusal {
-                    Some(failure) => Err(TraversalTerminalFailure::Session(failure)),
+                let cause = guard.failure().and_then(|failure| failure.source);
+                match scan_refusal(guard, Some(cause.unwrap_or(error))) {
+                    Some(failure) => Err(failure),
                     None => Ok(false),
                 }
             }

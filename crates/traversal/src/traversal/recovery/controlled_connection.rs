@@ -12,7 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use super::failure::permanent_connect_failure;
+use super::failure::non_retryable_connect_failure;
 use super::{
     RecoveryCounters, TraversalReconnect, TraversalRecoveryPolicy, TraversalRecoveryState,
     final_failure,
@@ -234,6 +234,9 @@ impl Connection {
         failure: RemoteScanFailure,
     ) -> Result<Retry, StorageRoleFailure> {
         let started = Instant::now();
+        if let Some(cause) = failure.non_retryable_source() {
+            return Err(self.reject(lease, failure, Some(cause)));
+        }
         let retry = self.join(lease, failure, started)?;
         self.replace(retry).await
     }
@@ -241,8 +244,11 @@ impl Connection {
     pub(in crate::traversal) async fn again(
         &self,
         retry: &Retry,
-        _failure: RemoteScanFailure,
+        failure: RemoteScanFailure,
     ) -> Result<Retry, StorageRoleFailure> {
+        if let Some(cause) = failure.non_retryable_source() {
+            return Err(self.refuse(retry, cause));
+        }
         let mut next = Retry {
             lease: retry.lease.clone(),
             deadline: retry.deadline,
@@ -368,7 +374,7 @@ impl Connection {
                     return Err(self.fail(&retry.window, error));
                 }
                 Err(error) => {
-                    if let Some(error) = permanent_connect_failure(error) {
+                    if let Some(error) = non_retryable_connect_failure(error) {
                         return Err(self.fail(&retry.window, StorageRoleFailure::Session(error)));
                     }
                 }

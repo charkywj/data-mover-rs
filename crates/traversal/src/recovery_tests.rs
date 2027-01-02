@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -866,3 +867,22 @@ async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
 
 #[path = "history_delivery_tests.rs"]
 mod history_delivery;
+
+#[test]
+fn unclassified_connection_errors_keep_a_redacted_typed_source() {
+    for (cause, class) in [
+        (
+            BackendConnectError::new(identity().kind(), "private"),
+            FailureClass::Protocol,
+        ),
+        (
+            BackendConnectError::not_compiled(identity().kind()),
+            FailureClass::Unsupported,
+        ),
+    ] {
+        let failure = failure::non_retryable_connect_failure(cause.clone());
+        assert!(matches!(failure, Some(e)
+                if e.class() == class && !e.diagnostic().contains("private")
+                && e.source().and_then(|source| source.downcast_ref::<BackendConnectError>()) == Some(&cause)));
+    }
+}

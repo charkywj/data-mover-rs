@@ -7,8 +7,9 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::model::{
-    BackendIdentity, MetadataCapabilities, MetadataObservations, ObservationMode, ObservationPlan,
-    SourceIdentity, SymlinkTarget, SymlinkTargetEncoding,
+    BackendIdentity, MetadataCapabilities, MetadataObservation, MetadataObservationParts,
+    MetadataObservations, ObservationMode, ObservationPlan, SourceIdentity, SymlinkTarget,
+    SymlinkTargetEncoding,
 };
 use crate::storage::backends::local::test_identity;
 use crate::storage::{
@@ -145,6 +146,12 @@ impl Metadata for Fixture {
         descriptor: &SourceDescriptor,
         plan: ObservationPlan,
     ) -> Option<Result<MetadataObservations, StorageRoleFailure>> {
+        if matches!(
+            descriptor.path.as_str(),
+            "busy-inline" | "denied-inline" | "timeout-inline"
+        ) {
+            return Some(Ok(inline_mixed(descriptor.path.as_str())));
+        }
         *self.inline_plan.write() = Some(plan);
         if self.observation.read().is_some() {
             return None;
@@ -328,6 +335,24 @@ fn page(names: &[&str]) -> ListingPage {
         Vec::new(),
         0,
     )
+}
+
+fn inline_mixed(name: &str) -> MetadataObservations {
+    let (class, transience) = match name {
+        "busy-inline" => (FailureClass::Throttled, Transience::Transient),
+        "timeout-inline" => (FailureClass::Timeout, Transience::Permanent),
+        _ => (FailureClass::PermissionDenied, Transience::Permanent),
+    };
+    MetadataObservationParts {
+        acl: MetadataObservation::Failed { class, transience },
+        tags: MetadataObservation::Failed {
+            class: FailureClass::Connectivity,
+            transience: Transience::Transient,
+        },
+        ..Default::default()
+    }
+    .build()
+    .unwrap()
 }
 
 fn network_failure() -> StorageRoleFailure {
@@ -720,8 +745,7 @@ async fn missing_last_child_during_verification_cannot_complete() {
     assert!(status.failure_signal().failure().is_some());
 }
 
-#[tokio::test(start_paused = true)]
-async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
+fn mixed_page() -> ListingPage {
     let mut mixed = page(&[]);
     for (name, class) in [
         ("reset", FailureClass::Connectivity),
@@ -731,7 +755,11 @@ async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
             StoragePath::new(name).unwrap(),
             Operation::Traverse,
             class,
-            Transience::Permanent,
+            if class == FailureClass::Connectivity {
+                Transience::Transient
+            } else {
+                Transience::Permanent
+            },
             "fixture child",
         )
         .unwrap();
@@ -740,6 +768,12 @@ async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
             error,
         ));
     }
+    mixed
+}
+
+#[tokio::test(start_paused = true)]
+async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
+    let mut mixed = mixed_page();
     let (initial, _) = fixture(vec![Ok(mixed.clone())], None);
     let (new, _) = fixture(vec![], None);
     let (mut listing, signal, counters) = setup(&initial, new);
@@ -752,6 +786,18 @@ async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
     );
     assert_eq!(counters.snapshot().reconnect_attempts, 0);
     let (initial, _) = fixture(vec![Err(network_failure())], None);
+    let busy = EntryOperationFailure::new(
+        StoragePath::new("busy").unwrap(),
+        Operation::Traverse,
+        FailureClass::Throttled,
+        Transience::Transient,
+        "busy child",
+    )
+    .unwrap();
+    mixed.failures.insert(
+        0,
+        crate::storage::listing::ChildFailure::from_failure(&StoragePath::root(), busy),
+    );
     let (new, _) = fixture(vec![Ok(mixed)], None);
     let (mut listing, signal, counters) = setup(&initial, new);
     assert!(
@@ -848,3 +894,47 @@ mod capability_tests;
 
 #[path = "session_tests.rs"]
 mod session_tests;
+
+#[tokio::test(start_paused = true)]
+async fn controlled_replay_preserves_a_permanent_timeout_after_a_reset() {
+    let (initial, _) = fixture(vec![Err(network_failure())], None);
+    let mut failed = page(&[]);
+    for (name, class, transience) in [
+        ("reset", FailureClass::Connectivity, Transience::Transient),
+        ("permanent", FailureClass::Timeout, Transience::Permanent),
+    ] {
+        let cause = EntryOperationFailure::new(
+            StoragePath::new(name).unwrap(),
+            Operation::Traverse,
+            class,
+            transience,
+            "fixture",
+        )
+        .unwrap();
+        failed.push_failure(crate::storage::listing::ChildFailure::from_failure(
+            &StoragePath::root(),
+            cause,
+        ));
+    }
+    let (old, _) = fixture(vec![Ok(failed.clone())], None);
+    let (clean, _) = fixture(vec![], None);
+    let (mut first, notification, attempts) = setup(&old, clean);
+    let (page, _) = first.next().await.unwrap().unwrap();
+    assert_eq!(page.failures.len(), 2);
+    first.connection.publish_terminal();
+    assert_eq!(
+        notification.failure().unwrap().kind,
+        RemoteScanFailureKind::ConnectionLost
+    );
+    assert_eq!(attempts.snapshot().reconnect_attempts, 0);
+
+    let (new, _) = fixture(vec![Ok(failed)], None);
+    let (mut listing, signal, counters) = setup(&initial, new);
+    let result = listing.next().await;
+    assert!(matches!(result, Err(StorageRoleFailure::Entry(e))
+        if e.class() == FailureClass::Timeout && e.transience() == Transience::Permanent));
+    listing.connection.publish_terminal();
+    assert!(signal.failure().is_some());
+    assert_eq!(counters.snapshot().reconnect_attempts, 1);
+    assert_eq!(counters.snapshot().successful_recoveries, 0);
+}

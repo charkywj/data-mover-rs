@@ -287,6 +287,11 @@ impl Recovery {
             if self.request.cancel.is_cancelled() {
                 break Ok(TraversalOutcome::Cancelled);
             }
+            // The old producer may have observed a permanent refusal after
+            // the first fault started the background probe.
+            if let Some(refusal) = failure::scan_refusal(&ready.signal, None) {
+                break Err(refusal);
+            }
             if !self.retryable(&result, &ready.signal) {
                 break result;
             }
@@ -349,9 +354,10 @@ impl Recovery {
         {
             self.counters.fault();
             let started = signal.failure_detected_at().unwrap_or_else(Instant::now);
+            let refusal = failure::scan_refusal(signal, first.source.clone());
             let window = Arc::new(Window {
                 first,
-                budget: RecoveryBudget::new(started + self.policy.recovery_window),
+                budget: RecoveryBudget::new(started + self.policy.recovery_window, refusal),
                 state: self.state.clone(),
                 failure: self.failure.clone(),
                 terminal: OnceLock::new(),
