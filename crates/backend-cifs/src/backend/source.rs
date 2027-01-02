@@ -394,11 +394,38 @@ pub(super) fn is_directory_not_empty(error: &smb_domain::Error) -> bool {
     )
 }
 
+// MS-ERREF account and password refusals that are not variants of the
+// pinned SDK's Status. Both handshake and verification can receive them.
+const STATUS_NO_SUCH_USER: u32 = 0xC000_0064;
+const STATUS_PASSWORD_RESTRICTION: u32 = 0xC000_006C;
+const STATUS_ACCOUNT_RESTRICTION: u32 = 0xC000_006E;
+const STATUS_INVALID_LOGON_HOURS: u32 = 0xC000_006F;
+const STATUS_INVALID_WORKSTATION: u32 = 0xC000_0070;
+const STATUS_PASSWORD_EXPIRED: u32 = 0xC000_0071;
+const STATUS_ACCOUNT_DISABLED: u32 = 0xC000_0072;
+const STATUS_LOGON_NOT_GRANTED: u32 = 0xC000_0155;
+const STATUS_LOGON_TYPE_NOT_GRANTED: u32 = 0xC000_015B;
+const STATUS_ACCOUNT_EXPIRED: u32 = 0xC000_0193;
+const STATUS_PASSWORD_MUST_CHANGE: u32 = 0xC000_0224;
+
 fn classify_status(status: u32) -> (FailureClass, Transience) {
     use smb_domain::protocol::Status;
 
     // Statuses the pinned smb-rs `Status` enum does not model yet.
     match status {
+        STATUS_NO_SUCH_USER
+        | STATUS_PASSWORD_RESTRICTION
+        | STATUS_ACCOUNT_RESTRICTION
+        | STATUS_INVALID_LOGON_HOURS
+        | STATUS_INVALID_WORKSTATION
+        | STATUS_PASSWORD_EXPIRED
+        | STATUS_ACCOUNT_DISABLED
+        | STATUS_LOGON_NOT_GRANTED
+        | STATUS_LOGON_TYPE_NOT_GRANTED
+        | STATUS_ACCOUNT_EXPIRED
+        | STATUS_PASSWORD_MUST_CHANGE => {
+            return (FailureClass::Authentication, Transience::Permanent);
+        }
         STATUS_NOT_A_DIRECTORY => return (FailureClass::Conflict, Transience::Permanent),
         STATUS_CANNOT_DELETE => return (FailureClass::PermissionDenied, Transience::Unknown),
         _ => {}
