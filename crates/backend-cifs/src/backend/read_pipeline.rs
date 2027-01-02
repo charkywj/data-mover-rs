@@ -1,5 +1,5 @@
 //! Ordered or completion-ordered SMB reads with admission before allocating payloads.
-use super::source::{ReadState, classify, entry_failure};
+use super::source::{ReadState, classify_owned, entry_failure};
 use crate::model::{FailureClass, Operation};
 use crate::storage::{ByteStream, PositionedByteStream, PositionedChunk, StorageRoleFailure};
 use futures::{
@@ -23,8 +23,9 @@ fn build(state: ReadState, unordered: bool) -> PositionedByteStream {
     tokio::spawn(async move {
         let result = run(&state, &tx, unordered).await;
         let close = state.cursor.close().await;
-        let result = result
-            .and_then(|()| close.map_err(|e| classify(&state.request.path, Operation::Read, &e)));
+        let result = result.and_then(|()| {
+            close.map_err(|e| classify_owned(&state.request.path, Operation::Read, e))
+        });
         if let Err(error) = result {
             let _ = tx.send(Err(error)).await;
         }
@@ -114,7 +115,7 @@ async fn run(
                         .cursor
                         .read_at(offset, wire_count)
                         .await
-                        .map_err(|e| classify(&request.path, Operation::Read, &e))
+                        .map_err(|e| classify_owned(&request.path, Operation::Read, e))
                 };
                 let result = tokio::select! {
                     biased;

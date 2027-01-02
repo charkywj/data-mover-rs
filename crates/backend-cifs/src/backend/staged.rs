@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::at_destination::Fence;
 use super::metadata::{CifsMetadataWriter, MetadataWriteFailure};
-use super::source::{classify, entry_failure};
+use super::source::{classify, classify_owned, entry_failure};
 use crate::model::{BackendIdentity, FailureClass, Operation, StoragePath};
 use crate::storage::artifacts::is_artifact_path;
 use crate::storage::{
@@ -460,7 +460,7 @@ impl StagedDestination for CifsStagedDestination {
             self.protocol
                 .size(&path)
                 .await
-                .map_err(|e| classify(&path, Operation::Observe, &e))?
+                .map_err(|e| classify_owned(&path, Operation::Observe, e))?
         };
         Ok(CheckpointObservation { durable_prefix })
     }

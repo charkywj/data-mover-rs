@@ -46,7 +46,7 @@ use futures::{StreamExt as _, TryStreamExt as _};
 use super::namespace::{
     CifsDirectory, CifsListedChild, CifsNamespace, CifsNamespaceProtocol, CifsUnspelled,
 };
-use super::source::{classify, entry_failure_with_transience};
+use super::source::{classify_owned, entry_failure_with_transience};
 use crate::model::{EntryOperationFailure, FailureClass, Operation, StoragePath};
 use crate::storage::artifacts::is_artifact_path;
 use crate::storage::listing::{PageSink, cancelled};
@@ -95,7 +95,7 @@ pub(super) async fn produce(namespace: CifsNamespace, request: ListRequest, sink
             }
             continue;
         }
-        let failure = classify(&request.path, Operation::Traverse, &error);
+        let failure = classify_owned(&request.path, Operation::Traverse, error);
         return pages.fail(failure).await;
     }
 }

@@ -88,7 +88,7 @@ impl CifsReadSource {
             .protocol
             .describe(path)
             .await
-            .map_err(|error| classify(path, Operation::Observe, &error))?;
+            .map_err(|error| classify_owned(path, Operation::Observe, error))?;
         self.maximum_read_chunk
             .store(facts.maximum_read_chunk.max(1), Ordering::Relaxed);
         descriptor_from_facts(&self.identity, path, &facts, Operation::Observe)
@@ -99,7 +99,7 @@ impl CifsReadSource {
             .protocol
             .open(&request.path)
             .await
-            .map_err(|error| classify(&request.path, Operation::Read, &error))?;
+            .map_err(|error| classify_owned(&request.path, Operation::Read, error))?;
         let opened = match descriptor_from_facts(
             &self.identity,
             &request.path,
@@ -279,8 +279,11 @@ fn smb_message(operation: Operation, error: &SmbError) -> String {
     format!("CIFS {operation:?} failed: {error}").replace('\0', "\\0")
 }
 
-pub(super) fn classify_namespace(path: &StoragePath, error: SmbError) -> StorageRoleFailure {
-    let operation = Operation::Namespace;
+pub(super) fn classify_owned(
+    path: &StoragePath,
+    operation: Operation,
+    error: SmbError,
+) -> StorageRoleFailure {
     let (class, transience) = smb_error_class(&error, operation);
     let diagnostic = SmbDiagnostic {
         message: smb_message(operation, &error),
@@ -583,6 +586,21 @@ mod network_classification_tests {
     use smb_domain::protocol::Status;
 
     use super::*;
+    #[test]
+    fn read_verification_keeps_the_smb_status_in_the_error_chain() {
+        let error = SmbError::UnexpectedMessageStatus(0xc000_0061);
+        let failure = classify_owned(&StoragePath::root(), Operation::Observe, error);
+        let StorageRoleFailure::Entry(entry) = failure else {
+            panic!("verification denied at the entry");
+        };
+        assert_eq!(entry.class(), FailureClass::PermissionDenied);
+        let source = entry.source();
+        assert!(matches!(
+            source.and_then(<dyn StdError>::downcast_ref::<SmbError>),
+            Some(SmbError::UnexpectedMessageStatus(0xc000_0061))
+        ));
+    }
+
     #[test]
     fn route_errors_during_verification_keep_their_connection_class() {
         for error in [

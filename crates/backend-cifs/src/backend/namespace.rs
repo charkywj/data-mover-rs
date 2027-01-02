@@ -7,8 +7,8 @@ use futures::stream::BoxStream;
 use super::listing::{produce, read_whole};
 use super::metadata::{CifsInlineMetadata, timestamp};
 use super::source::{
-    CifsSourceFacts, classify, classify_namespace, descriptor_from_facts, entry_failure,
-    is_directory_not_empty, is_not_found, smb_attributes_to_mode,
+    CifsSourceFacts, classify_owned, descriptor_from_facts, entry_failure, is_directory_not_empty,
+    is_not_found, smb_attributes_to_mode,
 };
 use crate::model::{
     BackendIdentity, EntryKind, FailureClass, Operation, StoragePath, SymlinkTarget,
@@ -110,7 +110,7 @@ impl CifsNamespace {
             .protocol
             .stat(path)
             .await
-            .map_err(|error| classify(path, Operation::Observe, &error))?;
+            .map_err(|error| classify_owned(path, Operation::Observe, error))?;
         descriptor_from_facts(&self.identity, path, &facts, Operation::Observe)
     }
 
@@ -149,11 +149,11 @@ impl CifsNamespace {
             Err(error) => error,
         };
         let not_empty = is_directory_not_empty(&error);
-        let refused = classify_namespace(path, error);
+        let refused = classify_owned(path, Operation::Namespace, error);
         if !not_empty {
             return Err(refused);
         }
-        let blame = |error| classify_namespace(path, error);
+        let blame = |error| classify_owned(path, Operation::Namespace, error);
         let children = read_whole(self.protocol.as_ref(), path)
             .await
             .map_err(blame)?;
@@ -274,7 +274,7 @@ impl Namespace for CifsNamespace {
         self.protocol
             .create_directory(path)
             .await
-            .map_err(|error| classify_namespace(path, error))
+            .map_err(|error| classify_owned(path, Operation::Namespace, error))
     }
 
     async fn delete(&self, path: &StoragePath) -> Result<(), StorageRoleFailure> {
@@ -287,7 +287,7 @@ impl Namespace for CifsNamespace {
         self.protocol
             .rename_entry(from, to)
             .await
-            .map_err(|error| classify_namespace(from, error))
+            .map_err(|error| classify_owned(from, Operation::Namespace, error))
     }
 
     /// Name semantics stay unknown until the volume's `FILE_CASE_SENSITIVE_SEARCH` attribute is

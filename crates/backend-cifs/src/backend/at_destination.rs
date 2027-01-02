@@ -22,7 +22,7 @@ use bytes::Bytes;
 use uuid::Uuid;
 
 use super::protocol::is_collision;
-use super::source::{classify, entry_failure, entry_failure_with_transience};
+use super::source::{classify, classify_owned, entry_failure, entry_failure_with_transience};
 use super::staged::{CifsStageState, CifsStagedDestination, is_not_found, state};
 use crate::model::{FailureClass, Operation, StoragePath, Transience};
 use crate::storage::artifacts::{ArtifactKind, artifact_temporary_name, sibling_artifact};
@@ -503,7 +503,7 @@ pub(super) async fn reobserve(
         .protocol
         .stat(&stage_file)
         .await
-        .map_err(|error| classify(final_path, Operation::Observe, &error))?;
+        .map_err(|error| classify_owned(final_path, Operation::Observe, error))?;
     if !regular || size < prefix {
         return Err(corrupt());
     }

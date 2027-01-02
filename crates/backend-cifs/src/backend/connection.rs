@@ -121,7 +121,7 @@ mod connect_failure_tests {
             let error = smb_connect_error(smb_domain::Error::UnexpectedMessageStatus(status));
             assert!(matches!(error.session_failure(), Some(e)
                 if e.class() == FailureClass::Authentication && e.transience() == Transience::Permanent
-                && matches!(e.source().and_then(|s| s.downcast_ref::<smb_domain::Error>()),
+                && matches!(e.source().and_then(<dyn Error>::downcast_ref::<smb_domain::Error>),
                     Some(smb_domain::Error::UnexpectedMessageStatus(code)) if *code == status)));
         }
     }
@@ -152,7 +152,7 @@ mod connect_failure_tests {
         assert!(matches!(error.session_failure(), Some(e)
             if e.operation() == Operation::Connect && e.class() == FailureClass::Conflict
             && e.transience() == Transience::Permanent
-            && e.source().is_some_and(|s| s.is::<CifsRootError>())));
+            && e.source().is_some_and(<dyn Error>::is::<CifsRootError>)));
     }
 
     #[test]
@@ -174,7 +174,7 @@ mod connect_failure_tests {
             let error = root_connect_error(CifsRootError::Protocol(error));
             assert!(matches!(error.session_failure(), Some(e)
                 if e.operation() == Operation::Connect && e.class() == class
-                && e.source().is_some_and(|s| s.is::<smb_domain::Error>())));
+                && e.source().is_some_and(<dyn Error>::is::<smb_domain::Error>)));
         }
     }
 
@@ -196,7 +196,7 @@ mod connect_failure_tests {
             assert!(matches!(failure.session_failure(), Some(e)
                 if e.operation() == Operation::Connect && e.class() == class
                 && e.transience() == transience
-                && e.source().is_some_and(|s| s.is::<smb_domain::Error>())));
+                && e.source().is_some_and(<dyn Error>::is::<smb_domain::Error>)));
         }
     }
 }

@@ -8,8 +8,8 @@ use binrw::{BinRead as _, BinWrite as _};
 use tokio_util::sync::CancellationToken;
 
 use super::source::{
-    CifsSourceFacts, classified_failure, classify, descriptor_from_facts, entry_failure,
-    smb_error_class,
+    CifsSourceFacts, classified_failure, classify, classify_owned, descriptor_from_facts,
+    entry_failure, smb_error_class,
 };
 use crate::model::{
     AclEncoding, AclMetadata, BackendIdentity, FailureClass, MetadataCapabilities,
@@ -203,7 +203,7 @@ impl Metadata for CifsMetadata {
             .protocol
             .metadata(path)
             .await
-            .map_err(|error| classify(path, Operation::Observe, &error))?;
+            .map_err(|error| classify_owned(path, Operation::Observe, error))?;
         let observed =
             descriptor_from_facts(&self.identity, path, &inline.facts, Operation::Observe)?;
         if observed.source_identity != *expected {
@@ -225,7 +225,7 @@ impl Metadata for CifsMetadata {
             .protocol
             .metadata(path)
             .await
-            .map_err(|error| classify(path, Operation::Observe, &error))?;
+            .map_err(|error| classify_owned(path, Operation::Observe, error))?;
         self.observe_inline(path, plan, inline).await
     }
 
@@ -499,7 +499,7 @@ async fn observe_acl(
                 provenance: MetadataProvenance::AdditionalCall,
             })
         }
-        Err(error) => match classify(path, Operation::Observe, &error) {
+        Err(error) => match classify_owned(path, Operation::Observe, error) {
             StorageRoleFailure::Entry(error) if mode == ObservationMode::BestEffort => {
                 Ok(MetadataObservation::Failed {
                     class: error.class(),
