@@ -61,7 +61,7 @@ use crate::storage::{ChildFailure, DescentHint, ListRequest, ListingPage, Storag
 type Scope = fn(&StoragePath, Operation, NfsProtocolFailure) -> StorageRoleFailure;
 
 /// How often a listing resolves its path again after the handle it read went stale, between two
-/// entries it newly takes — the retries `lookup_fh` callers have always had (`MAX_STALE_RETRIES`).
+/// entries it newly takes — the retries `role_lookup_fh` callers have always had (`MAX_STALE_RETRIES`).
 pub(super) const MAX_RELOOKUPS: u8 = 3;
 
 /// The pauses before a listing reads its directory again after a transport failure nfs-rs

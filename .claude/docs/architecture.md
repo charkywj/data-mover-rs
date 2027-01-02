@@ -265,7 +265,7 @@ loop {
 (`ListedChild::with_descent_hint`)，经 `Descend` 槽位的 `DirectoryWork.hint` / `Pending` 槽位的
 `hint` 带到该子目录自己的 `ListRequest.descent_hint`。C4 建通道；**C7 起 NFS 填它**：子目录的文件句柄拷贝一份
 (绝不是 READDIRPLUS 回复的切片)，子目录的列举直接拿它发 READDIRPLUS，不再每目录 LOOKUP，也不再把句柄写进
-`GLOBAL_CACHE`；没有提示 (遍历根) 或提示失效 (`STALE` / `BADHANDLE` / `FHEXPIRED`) 才按路径 `lookup_fh`。
+`GLOBAL_CACHE`；没有提示 (遍历根) 或提示失效 (`STALE` / `BADHANDLE` / `FHEXPIRED`) 才按路径 `role_lookup_fh`。
 内存从"整棵树的目录数 × 约 625 B 的缓存项"变成"待处理目录数 × 句柄长度"。Local / HDFS / S3 不需要提示，不填。
 
 **序号只在 cursor 里按这个顺序分配**；列举与观察可以任意次序完成，时间只决定*何时*能走下一步，

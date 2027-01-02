@@ -272,5 +272,5 @@ mode 是基线族，两端 ACL 都由同一个 mode 重建，`Omit` 也会「相
 ## 代价
 
 开 ACL/xattr 后源端每个文件多一次 GETACL + LISTXATTR/GETXATTR（NFS 的 `get_acl` 还带
-`lookup_fh` 与最多 `MAX_STALE_RETRIES` 次重试），目的端 xattrs 是逐属性串行 `set_xattr`。
+`role_lookup_fh` 与最多 `MAX_STALE_RETRIES` 次重试），目的端 xattrs 是逐属性串行 `set_xattr`。
 海量小文件场景吞吐会明显下降，这也是默认 `Omit` 的原因之一。

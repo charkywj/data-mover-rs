@@ -1936,7 +1936,7 @@ impl NFSStorage {
         (current_fh, 0)
     }
 
-    /// The path form `lookup_fh` builds its cache keys from. A key built from a raw `join` is
+    /// The path form `lookup_fh_inner` builds its cache keys from. A key built from a raw `join` is
     /// written but never read: `join` uses the platform separator, while the lookup side runs
     /// every path through `collect_components`.
     fn cache_path(path: &Path) -> Result<PathBuf> {
@@ -2193,7 +2193,7 @@ mod tests {
         GLOBAL_CACHE.invalidate(&key);
     }
 
-    /// A handle cached under a key `lookup_fh` never asks for is written and never read, which
+    /// A handle cached under a key `lookup_fh_inner` never asks for is written and never read, which
     /// looks exactly like a cache that does not help — no failure, just the LOOKUP it was meant
     /// to remove. The raw `join` is the shape that gets this wrong.
     /// Removing or renaming a directory forgets its cached handle and every handle below it on
