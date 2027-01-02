@@ -326,8 +326,10 @@ impl ControlledListing {
         };
         let (network, independent) = listing_failures(page);
         let reject_multiple = deadline.is_none() && page.failures.len() > 1;
-        let rejected = if verifying {
-            independent.or(if reject_multiple { network } else { None })
+        let rejected = if reject_multiple && network.is_some() {
+            independent.or(network)
+        } else if verifying {
+            independent
         } else {
             None
         };
@@ -346,18 +348,12 @@ impl ControlledListing {
                 self.connection
                     .reject(&attempt.lease, fault, Some(cause.clone()));
             }
-            return Err(cause);
+            // The consumer has already registered all diagnostics and the
+            // preferred cause. Preserve the original page for direct readers.
+            return if verifying { Err(cause) } else { Ok(result) };
         }
         if let Some(failure) = network {
-            let error = StorageRoleFailure::Entry(failure.clone());
-            if reject_multiple {
-                // Keep the complete diagnostic page. Replaying it could erase independent errors.
-                let network = self.retryable(&attempt.lease, error)?;
-                let cause = StorageRoleFailure::Entry(independent.unwrap_or(failure).clone());
-                self.connection.reject(&attempt.lease, network, Some(cause));
-                return Ok(result);
-            }
-            return Err(error);
+            return Err(StorageRoleFailure::Entry(failure.clone()));
         }
         Ok(result)
     }

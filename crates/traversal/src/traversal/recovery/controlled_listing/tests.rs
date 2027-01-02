@@ -772,6 +772,38 @@ fn mixed_page() -> ListingPage {
 }
 
 #[tokio::test(start_paused = true)]
+async fn mixed_page_finish_preserves_denial_and_both_diagnostics() {
+    let (initial, _) = fixture(vec![Ok(mixed_page())], None);
+    let mut request = TraversalRequest::new(StoragePath::root());
+    request.consumer_completion_budget = NonZeroUsize::new(1024 * 1024);
+    let (mut session, status) = recoverable_traversal(
+        &initial,
+        request,
+        policy(),
+        Arc::new(|| Box::pin(async { Ok(fixture(vec![], None).0) })),
+    )
+    .unwrap();
+    let mut paths = Vec::new();
+    while let Some(item) = session.next_item(&mut Vec::new()).await {
+        let TraversalItem::Failure(failure) = item else {
+            panic!("unexpected {item:?}");
+        };
+        paths.push(failure.path.as_str().to_owned());
+    }
+    assert_eq!(paths, ["reset", "denied"]);
+    assert_eq!(status.counters().reconnect_attempts, 0);
+    assert_eq!(
+        status.failure_signal().failure().unwrap().kind,
+        RemoteScanFailureKind::ConnectionLost
+    );
+    let Err(TraversalTerminalFailure::ConsumerSource(cause)) = session.finish().await else {
+        panic!("expected a terminal child failure");
+    };
+    assert_eq!(cause.class(), FailureClass::PermissionDenied);
+    assert_eq!(cause.path().as_str(), "denied");
+}
+
+#[tokio::test(start_paused = true)]
 async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
     let mut mixed = mixed_page();
     let (initial, _) = fixture(vec![Ok(mixed.clone())], None);
