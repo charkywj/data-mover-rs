@@ -324,12 +324,12 @@ impl ControlledListing {
         let Some(page) = result.as_ref() else {
             return Ok(None);
         };
-        let (network, independent) = listing_failures(page);
+        let (network, preferred_failure) = listing_failures(page);
         let reject_multiple = deadline.is_none() && page.failures.len() > 1;
         let rejected = if reject_multiple && network.is_some() {
-            independent.or(network)
+            preferred_failure.or(network)
         } else if verifying {
-            independent
+            preferred_failure
         } else {
             None
         };
@@ -337,7 +337,7 @@ impl ControlledListing {
         // before any post-listing verification can suspend or discard the page.
         // A single permanent network error also belongs to its child.
         // Let the normal retry path settle it, but register its scope now.
-        let terminal_child = rejected.or(network.and(independent));
+        let terminal_child = rejected.or(network.and(preferred_failure));
         if !account(page, terminal_child) {
             return Err(self.refusal("listing exceeds the consumer page budget"));
         }

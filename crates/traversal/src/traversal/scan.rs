@@ -200,7 +200,7 @@ pub struct ScanFailureSignal {
     limit: Option<Duration>,
     failed: CancellationToken,
     failure: Arc<OnceLock<DetectedFailure>>,
-    // A second, independent failure prevents replay of a mixed result.
+    // The preferred cause can be the first fault itself if it is permanent.
     mixed: Arc<MixedFailures>,
     successful_listing: Arc<OnceLock<Instant>>,
     recovery_target: Arc<OnceLock<RecoveryRead>>,
@@ -361,9 +361,9 @@ impl ScanFailureSignal {
         page: Option<ListingPage>,
     ) -> Result<Option<ListingPage>, StorageRoleFailure> {
         if let Some(listing) = &page
-            && let (Some(failure), independent) = listing_failures(listing)
+            && let (Some(failure), preferred_failure) = listing_failures(listing)
         {
-            if let Some(refusal) = independent {
+            if let Some(refusal) = preferred_failure {
                 self.mixed
                     .record(refusal.class(), refusal.transience(), || MixedFailure {
                         reason: StorageRoleFailure::Entry(refusal.clone()),
@@ -406,40 +406,41 @@ impl ScanFailureSignal {
         observations: MetadataObservations,
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
-        let (network, independent) =
+        let (network, preferred_failure) =
             scan_failures(observations.failures(), |f| (f.class, f.transience));
         if let Some(failure) = network {
-            if let Some(other) = independent {
-                self.mixed.record(other.class, other.transience, || {
-                    let version = match read {
-                        ScanRead::VersionMetadata(_, version, _) => version.clone(),
-                        _ => inline_descriptor
-                            .map(|d| d.version().clone())
-                            .unwrap_or_default(),
-                    };
-                    let diagnostics = observations
-                        .failures()
-                        .filter(|f| network_kind(f.class).is_none())
-                        .map(|f| ObservationFailure {
-                            path: path.clone(),
-                            version: version.clone(),
-                            family: f.family,
-                            class: f.class,
-                            transience: f.transience,
-                        })
-                        .collect();
-                    let reason = BackendSessionFailure::new(
-                        Operation::Observe,
-                        other.class,
-                        other.transience,
-                        "independent metadata failure during remote observation",
-                    )
-                    .unwrap_or_else(|_| unreachable!("static observation diagnostic"));
-                    MixedFailure {
-                        reason: StorageRoleFailure::Session(reason),
-                        diagnostics,
-                    }
-                });
+            if let Some(preferred) = preferred_failure {
+                self.mixed
+                    .record(preferred.class, preferred.transience, || {
+                        let version = match read {
+                            ScanRead::VersionMetadata(_, version, _) => version.clone(),
+                            _ => inline_descriptor
+                                .map(|d| d.version().clone())
+                                .unwrap_or_default(),
+                        };
+                        let diagnostics = observations
+                            .failures()
+                            .filter(|f| network_kind(f.class).is_none())
+                            .map(|f| ObservationFailure {
+                                path: path.clone(),
+                                version: version.clone(),
+                                family: f.family,
+                                class: f.class,
+                                transience: f.transience,
+                            })
+                            .collect();
+                        let reason = BackendSessionFailure::new(
+                            Operation::Observe,
+                            preferred.class,
+                            preferred.transience,
+                            "metadata observation failed during remote scan",
+                        )
+                        .unwrap_or_else(|_| unreachable!("static observation diagnostic"));
+                        MixedFailure {
+                            reason: StorageRoleFailure::Session(reason),
+                            diagnostics,
+                        }
+                    });
             }
             let source = BackendSessionFailure::new(
                 Operation::Observe,
@@ -576,7 +577,7 @@ fn scan_failures<T: Copy>(
     let mut first = None;
     let mut refused = None;
     let mut permanent_network = None;
-    let mut other = None;
+    let mut throttled = None;
     for failure in failures {
         let (class, transience) = classify(&failure);
         let retryable = retryable_probe(class, transience);
@@ -586,12 +587,12 @@ fn scan_failures<T: Copy>(
                 permanent_network.get_or_insert(failure);
             }
         } else if retryable {
-            other.get_or_insert(failure);
+            throttled.get_or_insert(failure);
         } else {
             refused.get_or_insert(failure);
         }
     }
-    (first, refused.or(permanent_network).or(other))
+    (first, refused.or(permanent_network).or(throttled))
 }
 
 fn role_failure_class(error: &StorageRoleFailure) -> (FailureClass, Transience) {
