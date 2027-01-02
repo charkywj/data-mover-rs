@@ -23,6 +23,7 @@ mod statistics;
 mod storage;
 pub use checkpoint::{Resumable, ResumeRefusal};
 pub use configuration::TraversalConfigurationError;
+pub(crate) use configuration::include_timestamp_family;
 pub use counts::{BlockCounts, ScanTotals};
 pub use events::{
     Checkpoint, DirectoryListed, FailureScope, ListingOutcome, ObservationFailure, ScanFailure,

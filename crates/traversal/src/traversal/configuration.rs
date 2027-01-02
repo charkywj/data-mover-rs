@@ -71,11 +71,21 @@ pub(super) fn filter_dependencies(
         return (MetadataRequirements::NONE, TimestampFields::NONE);
     };
     let fields = filter.required_timestamp_fields();
-    let mut families = filter.required_metadata();
-    if fields != TimestampFields::NONE {
-        families = families.with(MetadataFamily::Timestamps);
+    (
+        include_timestamp_family(filter.required_metadata(), fields),
+        fields,
+    )
+}
+
+pub(crate) fn include_timestamp_family(
+    families: MetadataRequirements,
+    fields: TimestampFields,
+) -> MetadataRequirements {
+    if fields == TimestampFields::NONE {
+        families
+    } else {
+        families.with(MetadataFamily::Timestamps)
     }
-    (families, fields)
 }
 
 /// Keep policy construction on the same capability snapshot that passed admission.

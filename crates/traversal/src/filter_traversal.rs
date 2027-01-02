@@ -20,11 +20,11 @@
 //! semantics; an observation still pending must never be mistaken for a final missing value.
 
 use crate::filter::{FilterExpression, FilterInput, parse_filter_expression, should_skip};
-use crate::model::{
-    EntryKind, MetadataFamily, MetadataRequirements, TimestampField, TimestampFields,
-};
+use crate::model::{EntryKind, MetadataRequirements, TimestampField, TimestampFields};
 use crate::time_util::unix_nanos_to_secs;
-use crate::traversal::{TraversalCandidate, TraversalDecision, TraversalFilter};
+use crate::traversal::{
+    TraversalCandidate, TraversalDecision, TraversalFilter, include_timestamp_family,
+};
 
 #[cfg(test)]
 #[path = "filter_traversal/anchor_tests.rs"]
@@ -176,11 +176,7 @@ fn filter_input<'a>(candidate: &TraversalCandidate<'a>) -> FilterInput<'a> {
 
 impl TraversalFilter for DslTraversalFilter {
     fn required_metadata(&self) -> MetadataRequirements {
-        if self.timestamp_fields == TimestampFields::NONE {
-            MetadataRequirements::NONE
-        } else {
-            MetadataRequirements::NONE.with(MetadataFamily::Timestamps)
-        }
+        include_timestamp_family(MetadataRequirements::NONE, self.timestamp_fields)
     }
 
     fn required_timestamp_fields(&self) -> TimestampFields {
@@ -220,7 +216,8 @@ impl TraversalFilter for DslTraversalFilter {
 mod tests {
     use super::*;
     use crate::model::{
-        MetadataObservations, SpecialFileKind, StoragePath, StorageTimestamp, TimePrecision,
+        MetadataFamily, MetadataObservations, SpecialFileKind, StoragePath, StorageTimestamp,
+        TimePrecision,
     };
 
     fn decide(
