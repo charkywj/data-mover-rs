@@ -44,12 +44,22 @@ async fn check_probe(
     initial: &Storage,
     new: Storage,
     request: TraversalRequest,
-    refusal: Option<(FailureClass, Operation)>,
+    refusal: Option<(Operation, FailureClass)>,
 ) {
     let (session, status) =
         recoverable_traversal(initial, request, policy(), reconnect(new)).unwrap();
+    assert_recovery(session, status, refusal, 1, u64::from(refusal.is_none())).await;
+}
+
+async fn assert_recovery(
+    session: TraversalSession,
+    status: TraversalRecoveryStatus,
+    refusal: Option<(Operation, FailureClass)>,
+    attempts: u64,
+    recoveries: u64,
+) {
     let (resumed, result) = drain(session).await;
-    if let Some((class, operation)) = refusal {
+    if let Some((operation, class)) = refusal {
         assert!(
             matches!(result, Err(TraversalTerminalFailure::Session(ref e))
             if e.class() == class && e.operation() == operation && e.transience() == Transience::Permanent),
@@ -61,12 +71,9 @@ async fn check_probe(
             "{result:?}"
         );
     }
-    assert_eq!(status.counters().reconnect_attempts, 1);
-    assert_eq!(
-        status.counters().successful_recoveries,
-        u64::from(refusal.is_none())
-    );
-    assert_eq!(resumed, u64::from(refusal.is_none()));
+    assert_eq!(status.counters().reconnect_attempts, attempts);
+    assert_eq!(status.counters().successful_recoveries, recoveries);
+    assert_eq!(resumed, recoveries);
     assert!(status.failure_signal().failure().is_none());
 }
 
@@ -143,7 +150,7 @@ async fn permanent_probe_denial_is_not_retried_as_the_original_disconnect() {
                 .with_acl(ObservationMode::BestEffort)
                 .with_timestamps(ObservationMode::InlineOnly),
         );
-        check_probe(&initial, new, request, Some((class, Operation::Observe))).await;
+        check_probe(&initial, new, request, Some((Operation::Observe, class))).await;
         assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
         assert_eq!(
             *roles.fresh_path.read(),
@@ -191,7 +198,7 @@ async fn probe_throttling_cannot_mask_a_permanent_metadata_denial() {
         &initial,
         new,
         request,
-        Some((FailureClass::PermissionDenied, Operation::Observe)),
+        Some((Operation::Observe, FailureClass::PermissionDenied)),
     )
     .await;
 }
@@ -205,7 +212,7 @@ async fn ordinary_probe_keeps_a_denial_from_a_disconnected_listing_page() {
         &initial,
         new,
         request,
-        Some((FailureClass::PermissionDenied, Operation::Traverse)),
+        Some((Operation::Traverse, FailureClass::PermissionDenied)),
     )
     .await;
 }
@@ -295,22 +302,13 @@ async fn ordinary_replay_cannot_erase_a_new_mixed_refusal() {
 async fn assert_original_refusal(
     initial: &Storage,
     new: Storage,
-    (operation, class): (Operation, FailureClass),
+    refusal: (Operation, FailureClass),
     recoveries: u64,
     recovery: TraversalRecoveryPolicy,
 ) {
     let (session, status) =
         recoverable_traversal(initial, mixed_request(), recovery, reconnect(new)).unwrap();
-    let (resumed, result) = drain(session).await;
-    assert!(
-        matches!(result, Err(TraversalTerminalFailure::Session(ref e))
-        if e.class() == class && e.operation() == operation),
-        "{result:?}"
-    );
-    assert_eq!(status.counters().reconnect_attempts, recoveries);
-    assert_eq!(status.counters().successful_recoveries, recoveries);
-    assert_eq!(resumed, recoveries);
-    assert!(status.failure_signal().failure().is_none());
+    assert_recovery(session, status, Some(refusal), recoveries, recoveries).await;
 }
 
 #[tokio::test(start_paused = true)]
