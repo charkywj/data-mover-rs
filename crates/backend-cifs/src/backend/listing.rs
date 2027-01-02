@@ -24,10 +24,10 @@
 //! (smb-rs #79); the server itself answers `STATUS_FILE_CLOSED` or `STATUS_INVALID_HANDLE`. After
 //! the first page nothing is retried — a directory's enumeration cannot be resumed on a new
 //! handle — so the children read so far are handed over and the listing ends with the failure,
-//! which the traversal records as `Interrupted`. Every failure keeps the class `classify` gives
-//! it; a connectivity failure still ends the session. CIFS maps no status to `Throttled`, so
-//! there is no backoff here. The first failed record ends the read: smb-rs's stream would send
-//! another request after it.
+//! which the traversal records as `Interrupted`. `classify_owned` preserves the original SMB
+//! error and its classification. Connectivity failures still end the session. CIFS maps no
+//! status to `Throttled`, so there is no backoff here. The first failed record ends the read
+//! because smb-rs's stream would send another request after it.
 //!
 //! A close that fails is logged, never the listing's outcome: after a complete read every child
 //! was read and is handed over, and a session that is really gone shows on the next request;

@@ -270,7 +270,8 @@ legacy 的"`OBJECT_NAME_COLLISION` 当成功"已随 #150 删除：role 返回 `C
 `STATUS_FILE_CLOSED` / `STATUS_INVALID_HANDLE` —— 四者都落在 `Protocol` / Unknown。首页交出之前按
 "句柄失效"重开目录从头读 (50 ms / 250 ms / 1 s，至多 3 次)；之后已读到的先交出，列举以原分类结束，遍历记
 `Interrupted`；连接类仍升会话。读完之后关句柄失败只记 warn。
-`classify` 产出的 diagnostic 是 `CIFS {Operation} failed: {smb 错误 Display}` (去掉 NUL)：
+列举用 `classify_owned` 保留原始 SMB 错误作为诊断的 source。`classify` 只保留消息。
+两者都用 `smb_error_class` 分类，消息格式为 `CIFS {Operation} failed: {smb 错误 Display}`（转义 NUL）。
 smb-rs 的 Display 只含 NTSTATUS / 传输原因 / UNC 路径，不含凭据。之前是固定文案
 "CIFS entry operation failed"，`Protocol` 兜底一旦命中就无从定位 (2026-09-18 的中途丢流
 问题就是靠这行文本才找到的)。

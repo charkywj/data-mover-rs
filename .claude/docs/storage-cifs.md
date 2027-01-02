@@ -222,7 +222,7 @@ result
   `InvalidState("Resource belongs to a stale share generation")`，重连时在途的报 `StaleObject`，恢复期内
   的请求也是 `InvalidState` (smb-rs #79)；服务端自己回 `STATUS_FILE_CLOSED` / `STATUS_INVALID_HANDLE`。
   **首页交出之前**这几种都按“句柄失效”重开目录、从头读 (等 50 ms / 250 ms / 1 s，至多 3 次，不重复交出)；
-  **首页之后**不重试 (枚举位置换不到新句柄上)：已读到的先交出，再以 `classify` 的原分类结束 —— 上面几种
+  **首页之后**不重试 (枚举位置换不到新句柄上)：已读到的先交出，`classify_owned` 保留原始 SMB 错误及其分类。上面几种
   都是 `Protocol` / Unknown 条目失败，遍历记 `Interrupted { delivered }`；连接类失败照常升会话。第一条失败
   的记录就结束这次读 (smb-rs 的流在错误之后还会再发请求)。CIFS 没有映射到 `Throttled` 的状态，不退避。
   读到尾之后关句柄失败只记 warn，不让列举失败 (每个子项都已读到、交出；此前整目录失败)。
