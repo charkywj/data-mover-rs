@@ -246,7 +246,7 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
     子目录直接用它发 READDIRPLUS，不再每目录 LOOKUP。没有提示（遍历根、`delete_tree` 这类不带提示的
     调用方）或提示失效（`STALE` / `BADHANDLE` / `FHEXPIRED`）才按路径 `role_lookup_fh`（它照旧读写 `GLOBAL_CACHE`）。
   - **列举不再写 `GLOBAL_CACHE`**：C7 之前每列一个目录就把所有子目录句柄写进去，m1-source 整树上缓存常驻约
-    13.5 万项 / 92 MB、另有过期碎片约 99 MB（P7 §12.7 内存根因）。变更路径（`create_dir_all`、`role_lookup_fh`、
+    13.5 万项 / 92 MB、另有过期碎片约 99 MB（P7 §12.7 内存根因）。变更路径（`role_create_all`、`role_lookup_fh`、
     rmdir / rename 的失效）照旧用它。
   - **重试分类**：句柄失效 → 解析路径（提示失效时一次，之后忘掉缓存再解析
     至多 3 次）；`DELAY` / `JUKEBOX` / `GRACE` 的原生 ServerBusy 耗尽结果保持 Throttled，
