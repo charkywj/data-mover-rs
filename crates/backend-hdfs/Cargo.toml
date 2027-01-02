@@ -17,6 +17,7 @@ bytes = { workspace = true, features = ["serde"] }
 dns-lookup = "4"
 futures = { workspace = true }
 hdfs-native = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true }

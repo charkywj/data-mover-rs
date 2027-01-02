@@ -477,27 +477,16 @@ fn hdfs_role_entry(
     role_entry_failure(path, operation, class, transience)
 }
 
-#[derive(Debug)]
-struct RootConnectionFailure(StorageError);
-
-impl std::fmt::Display for RootConnectionFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("HDFS session validation failed")
-    }
-}
-
-impl std::error::Error for RootConnectionFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error("HDFS session validation failed")]
+struct RootConnectionFailure(#[source] StorageError);
 
 pub(super) fn hdfs_connect_error(error: StorageError) -> BackendConnectError {
     // Before the root is attached there is no traversal entry to report against.
-    let (class, transience, _) = hdfs_role_classify(&error);
-    if class == RoleFailureClass::Protocol && transience == RoleTransience::Unknown {
-        return BackendConnectError::new(BackendKind::Hdfs, error);
-    }
+    let (class, transience, _) = match &error {
+        StorageError::ChecksumError(_) => (RoleFailureClass::Corruption, RoleTransience::Permanent, false),
+        _ => hdfs_role_classify(&error),
+    };
     let failure = BackendSessionFailure::new(
         RoleOperation::Connect,
         class,

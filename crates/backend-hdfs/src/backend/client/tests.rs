@@ -396,6 +396,25 @@ mod tests {
     }
 
     #[test]
+    fn backend_connection_preserves_checksum_and_unclassified_sources() {
+        use std::error::Error;
+
+        let checksum = super::hdfs_operation_error("get storage root", None, &HdfsError::ChecksumError);
+        for (cause, class) in [
+            (checksum, FailureClass::Corruption),
+            (StorageError::ConfigError("private".into()), FailureClass::InvalidInput),
+            (StorageError::OperationError("private".into()), FailureClass::Protocol),
+        ] {
+            let error = super::hdfs_connect_error(cause);
+            assert!(!error.to_string().contains("private"));
+            assert!(error.session_failure().is_some_and(|failure| {
+                failure.class() == class
+                    && failure.source().is_some_and(|e| e.is::<StorageError>())
+            }));
+        }
+    }
+
+    #[test]
     fn backend_connection_preserves_root_permission_denial() {
         use std::error::Error;
 
