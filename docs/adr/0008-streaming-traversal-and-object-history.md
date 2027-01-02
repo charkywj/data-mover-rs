@@ -88,8 +88,11 @@ The probe may update the role's capability cache. After a successful probe, admi
 again before reporting recovery. Replay uses that final snapshot, even when draining the old
 output delays handoff. A refusal at either check ends the attempt with a configuration error.
 It produces no `Resumed` event, successful recovery count or terminal network failure.
-Authentication and permission refusals during reconnect or verification end recovery with
-their typed cause. A permanent refusal is never retried as the initial transport fault.
+An authentication or permission error that fails a connection or verification operation
+ends recovery with its typed cause. On a page or observation invalidated by a network failure,
+an independent permanent refusal takes precedence over a retryable fault. A successful
+observation can still carry a failed best-effort family for the replay policy to handle.
+A permanent refusal is never retried as the initial transport fault.
 Only a retryable transport failure or throttling can lead to another reconnect attempt.
 The recovery watch describes activity. After closure, its last value can still be `Recovering`.
 Observers stop when `changed()` returns an error. Consumers drain the item stream independently
@@ -158,8 +161,9 @@ future incompatible published formats require a new version and unknown versions
 
 When an ordinary restart interrupts delivery of a segmented history, the old attempt finishes
 the current group before emitting `Resumed`. A broken group cannot be followed by a successful
-restart. Caller cancellation can interrupt a blocked send at any time. The original recovery
-deadline applies while the probe is pending. Once verification succeeds, waiting for the
+restart. Caller cancellation interrupts a blocked send except when checkpoint recovery with
+resumable output enabled must drain through a checkpoint. The original recovery deadline
+applies while the probe is pending. Once verification succeeds, waiting for the
 consumer to drain the group no longer consumes the recovery budget.
 
 These scan checkpoints are independent of destination-resident transfer recovery (ADR-0006).

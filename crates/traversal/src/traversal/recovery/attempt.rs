@@ -65,8 +65,8 @@ impl Recovery {
         loop {
             self.start_window(signal);
             // RestartRoot drops buffered items on cancellation. Finish forwarding
-            // the current key before stopping the old attempt. Caller cancellation
-            // always interrupts a blocked send. The deadline applies until verification.
+            // the current key before stopping the old attempt. Only checkpoint
+            // draining defers caller cancellation. Verification ends the deadline.
             if history.0.is_none() && signal.failure().is_some() {
                 cancel.0.cancel();
             }
