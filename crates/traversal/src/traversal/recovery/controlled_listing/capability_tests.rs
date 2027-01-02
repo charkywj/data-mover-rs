@@ -117,10 +117,59 @@ async fn reconnect_refuses_missing_fields_before_probing_or_reporting_success() 
 async fn controlled_reconnect_compares_effective_time_support() {
     let explicit =
         supported().with_timestamp_field(TimestampField::Modified, ObservationSupport::Supported);
-    for (before, after) in [(supported(), explicit), (explicit, supported())] {
+    assert_equivalent_connections(supported(), explicit, modified_request()).await;
+}
+
+fn uniform_fields(support: ObservationSupport) -> MetadataCapabilities {
+    TimestampField::ALL
+        .into_iter()
+        .fold(MetadataCapabilities::default(), |caps, field| {
+            caps.with_timestamp_field(field, support)
+        })
+}
+
+#[tokio::test(start_paused = true)]
+async fn required_timestamps_reject_all_unsupported_fields_before_listing_without_a_filter() {
+    let (initial, roles) = fixture_with_capabilities(
+        vec![],
+        None,
+        uniform_fields(ObservationSupport::Unsupported),
+    );
+    let request = TraversalRequest::new(StoragePath::root())
+        .observation_plan(ObservationPlan::default().with_timestamps(ObservationMode::Required));
+    let (mut session, _) =
+        recoverable_traversal(&initial, request, policy(), reconnect(initial.clone())).unwrap();
+    assert!(session.next_item(&mut Vec::new()).await.is_none());
+    assert_eq!(
+        session.finish().await,
+        Err(TraversalTerminalFailure::Configuration(
+            TraversalConfigurationError::UnsupportedMetadata(MetadataFamily::Timestamps)
+        ))
+    );
+    assert_eq!(roles.listings.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn controlled_reconnect_accepts_uniform_negative_timestamp_declarations() {
+    for support in [
+        ObservationSupport::Unsupported,
+        ObservationSupport::NotApplicable,
+    ] {
+        let family = MetadataCapabilities::default().with(MetadataFamily::Timestamps, support);
+        let request = TraversalRequest::new(StoragePath::root());
+        assert_equivalent_connections(family, uniform_fields(support), request).await;
+    }
+}
+
+async fn assert_equivalent_connections(
+    family: MetadataCapabilities,
+    fields: MetadataCapabilities,
+    request: TraversalRequest,
+) {
+    for (before, after) in [(family, fields), (fields, family)] {
         let (initial, _) = fixture_with_capabilities(vec![Err(network_failure())], None, before);
         let (new, roles) = fixture_with_capabilities(vec![], None, after);
-        let mut request = modified_request();
+        let mut request = request.clone();
         request.consumer_completion_budget = NonZeroUsize::new(1024 * 1024);
         let (mut session, status) =
             recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();

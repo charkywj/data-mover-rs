@@ -141,26 +141,34 @@ impl MetadataCapabilities {
         self
     }
 
-    /// Returns effective family support. A backend that can fetch any timestamp
-    /// field can observe the family. Other fields still inherit the declared default.
+    /// Any supported timestamp enables the family. Uniformly unsupported or
+    /// inapplicable fields override the family default. Mixed or incomplete
+    /// negative declarations otherwise leave the default intact.
     #[must_use]
     pub const fn support(self, family: MetadataFamily) -> ObservationSupport {
         let declared = self.families[family as usize];
-        if matches!(family, MetadataFamily::Timestamps)
-            && !matches!(declared, ObservationSupport::Supported)
-        {
-            let mut index = 0;
-            while index < self.timestamp_fields.len() {
-                if matches!(
-                    self.timestamp_fields[index],
-                    Some(ObservationSupport::Supported)
-                ) {
-                    return ObservationSupport::Supported;
-                }
-                index += 1;
-            }
+        if !matches!(family, MetadataFamily::Timestamps) {
+            return declared;
         }
-        declared
+        let mut all_unsupported = true;
+        let mut all_inapplicable = true;
+        let mut index = 0;
+        while index < TimestampField::ALL.len() {
+            let support = self.timestamp_field_support(TimestampField::ALL[index]);
+            if matches!(support, ObservationSupport::Supported) {
+                return ObservationSupport::Supported;
+            }
+            all_unsupported &= matches!(support, ObservationSupport::Unsupported);
+            all_inapplicable &= matches!(support, ObservationSupport::NotApplicable);
+            index += 1;
+        }
+        if all_unsupported {
+            ObservationSupport::Unsupported
+        } else if all_inapplicable {
+            ObservationSupport::NotApplicable
+        } else {
+            declared
+        }
     }
 
     /// Records support for one timestamp field, e.g. a backend that reports mtime but no atime.
@@ -361,6 +369,39 @@ mod tests {
                 .validate_timestamp_fields(TimestampFields::MODIFIED)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn unanimous_timestamp_overrides_replace_the_family_default() {
+        use ObservationSupport::{NotApplicable, Supported, Unknown, Unsupported};
+        for default in [Unknown, Supported, Unsupported, NotApplicable] {
+            for support in [Unsupported, NotApplicable] {
+                let base =
+                    MetadataCapabilities::default().with(MetadataFamily::Timestamps, default);
+                let explicit = TimestampField::ALL.into_iter().fold(base, |caps, field| {
+                    caps.with_timestamp_field(field, support)
+                });
+                assert_eq!(explicit.support(MetadataFamily::Timestamps), support);
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_negative_declarations_keep_unknown_support() {
+        let partial = MetadataCapabilities::default()
+            .with_timestamp_field(TimestampField::Accessed, ObservationSupport::Unsupported)
+            .with_timestamp_field(TimestampField::Modified, ObservationSupport::Unsupported);
+        for caps in [
+            partial,
+            partial.with_timestamp_field(TimestampField::Created, ObservationSupport::Unknown),
+            partial
+                .with_timestamp_field(TimestampField::Created, ObservationSupport::NotApplicable),
+        ] {
+            assert_eq!(
+                caps.support(MetadataFamily::Timestamps),
+                ObservationSupport::Unknown
+            );
+        }
     }
 
     #[test]
