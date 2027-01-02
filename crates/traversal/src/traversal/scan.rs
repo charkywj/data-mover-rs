@@ -602,7 +602,7 @@ fn scan_failures<T: Copy>(
     (first, refused.or(permanent_network).or(throttled))
 }
 
-fn role_failure_class(error: &StorageRoleFailure) -> (FailureClass, Transience) {
+pub(super) fn role_failure_class(error: &StorageRoleFailure) -> (FailureClass, Transience) {
     match error {
         StorageRoleFailure::Session(failure) => (failure.class(), failure.transience()),
         StorageRoleFailure::Entry(failure) => (failure.class(), failure.transience()),

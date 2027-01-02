@@ -22,7 +22,7 @@ use crate::storage::{
     StorageRoleFailure,
 };
 use crate::traversal::RemoteScanFailure;
-use crate::traversal::scan::{listing_failures, network_kind};
+use crate::traversal::scan::{listing_failures, network_kind, role_failure_class};
 
 /// Comparable evidence and the connection that originally reported the directory.
 #[derive(Clone, Debug)]
@@ -441,10 +441,7 @@ fn classify_network_failure(
     path: &StoragePath,
     limit: Option<Duration>,
 ) -> Result<RemoteScanFailure, StorageRoleFailure> {
-    let class = match &error {
-        StorageRoleFailure::Session(error) => error.class(),
-        StorageRoleFailure::Entry(error) => error.class(),
-    };
+    let (class, _) = role_failure_class(&error);
     match network_kind(class) {
         Some(kind) => Ok(RemoteScanFailure {
             backend,
