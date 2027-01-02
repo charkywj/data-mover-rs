@@ -249,9 +249,9 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
     rmdir / rename 的失效）照旧用它。
   - **重试分类**：句柄失效 → 解析路径（提示失效时一次，之后忘掉缓存再解析
     至多 3 次）；`DELAY` / `JUKEBOX` / `GRACE` 的原生 ServerBusy 耗尽结果保持 Throttled，
-    不再启动外层退避；明确断连立即结束本次列举，让扫描恢复窗口处理。其他获准 Resend 的失败
-    仍按既有 250 ms / 1 s / 2 s 预算处理，不能仅凭“可安全重发”认定连接健康。
-    错误直接经 `classify_error`，保留服务端状态名。
+    不再启动外层退避。列举用 `classify_scan_read` 在 `classify_error` 基础上识别套接字原因，保留服务端状态名。
+    断连、超时、路由不可用和套接字权限拒绝直接上报，即使 SDK 允许 Retry，列举也不重发。
+    路由故障交给扫描恢复窗口，权限拒绝为永久失败。其他获准 Resend 的失败仍按 250 ms / 1 s / 2 s 预算处理。
   - **首页前后都按 cookie 续读（P7 C7c，`c0ff649` 补齐首页前；nfs-rs 0.8.5 `Mount::readdirplus_page`）**：读者一页一页地从列举持有的
     `DirectoryCookie`（cookie + verifier）读，整个回复取完且目录未完才把 `next` 报给列举（`reached`）。失败按上面
     分类 / 预算重试，保留已攒的页，从最后一个完整取完的回复之后续读；句柄解析后变了则从目录开头读（cookie 在别的句柄上无意义），

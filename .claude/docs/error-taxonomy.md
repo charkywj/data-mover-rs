@@ -150,11 +150,12 @@ SDK 包装的路由错误仅在允许 Retry 或 Remount 时应用此规则。只
 | `ENOSPC` | `InsufficientSpace(...)` |
 | 其他 | `NfsError(...)` |
 
-上表是 legacy `StorageError` 路径。role 路径（`src/storage/backends/nfs/protocol.rs::classify_error`）直接从
+上表是 legacy `StorageError` 路径。role 路径（`crates/backend-nfs/src/backend/protocol.rs::classify_error`）直接从
 nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名（诊断如
 `NFS role failed: NFS4ERR_PERM (permission denied)`）。**先看 nfs-rs 的 `OperationOutcome` 包装**：
 被包装的错误按恢复动作分类，里面的状态只用来命名（例如 `DoNotRetry` 包着 `NFS4ERR_PERM` 是
-`Protocol` / Permanent，不是 `PermissionDenied`）。
+`Protocol` / Permanent）。表中恢复动作列出通用映射，挂载及只读验证还经 `client.rs::classify_scan_read` 复核套接字原因。
+套接字权限拒绝始终为 `PermissionDenied` / Permanent，Retry 或 Remount 包装的路由失败为 `Connectivity` / Transient。
 
 | nfs-rs 错误 | FailureClass | Transience |
 |---|---|---|
