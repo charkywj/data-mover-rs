@@ -158,8 +158,13 @@ impl RecoveryTarget {
         else {
             return Ok(false);
         };
-        let current = namespace.stat(&self.path, false).await?;
-        Ok(current.source_identity != *identity)
+        // Only a current binding can be invalidated by disappearance of the
+        // current name. A held handle may still describe the removed object.
+        match namespace.stat(&self.path, true).await {
+            Ok(current) => Ok(current.source_identity != *identity),
+            Err(StorageRoleFailure::Entry(e)) if e.class() == FailureClass::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     async fn listing_probe(

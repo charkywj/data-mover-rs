@@ -72,8 +72,21 @@ impl Namespace for Fixture {
     async fn stat(
         &self,
         path: &StoragePath,
-        _fresh: bool,
+        fresh: bool,
     ) -> Result<SourceDescriptor, StorageRoleFailure> {
+        if path.as_str() == "vanished" {
+            assert!(fresh);
+            return Err(StorageRoleFailure::Entry(
+                EntryOperationFailure::new(
+                    path.clone(),
+                    Operation::Observe,
+                    FailureClass::NotFound,
+                    Transience::Permanent,
+                    "removed during identity verification",
+                )
+                .unwrap(),
+            ));
+        }
         Ok(SourceDescriptor::new(
             path.clone(),
             EntryKind::Directory,
@@ -486,4 +499,32 @@ async fn current_descriptor_does_not_prove_a_historical_version_changed() {
         Err(StorageRoleFailure::Entry(e)) if e.class() == FailureClass::Conflict
     ));
     assert!(signal.recovered_at().is_none());
+}
+
+#[tokio::test]
+async fn vanished_after_a_current_identity_conflict_allows_replay() {
+    let storage = fixture_roles(BackendKind::Cifs, false, true);
+    let (_, signal) = ScanFailureSignal::source(&storage, None).unwrap();
+    let identity = SourceIdentity::new(
+        BackendIdentity::new(BackendKind::Cifs, "guard-fixture").unwrap(),
+        IdentityStrength::PathScoped,
+        "removed",
+    )
+    .unwrap();
+    let target = RecoveryTarget {
+        read: ScanRead::BoundMetadata(ObservationPlan::default(), identity),
+        path: StoragePath::new("vanished").unwrap(),
+        inline_descriptor: None,
+    };
+    signal.watch_recovery(
+        target.clone(),
+        RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
+    );
+    assert!(
+        target
+            .probe(&storage, &signal, CancellationToken::new())
+            .await
+            .unwrap()
+    );
+    assert!(signal.failure().is_none());
 }
