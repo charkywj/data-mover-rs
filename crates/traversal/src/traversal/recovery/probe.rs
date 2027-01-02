@@ -96,7 +96,7 @@ impl ProbeContext {
         let storage = match connected {
             Ok(storage) => storage,
             Err(error) => {
-                return match permanent_connect_failure(&error) {
+                return match permanent_connect_failure(error) {
                     Some(failure) => Err(TraversalTerminalFailure::Session(failure)),
                     None => Ok(None),
                 };

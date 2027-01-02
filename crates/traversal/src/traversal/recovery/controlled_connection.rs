@@ -368,7 +368,7 @@ impl Connection {
                     return Err(self.fail(&retry.window, error));
                 }
                 Err(error) => {
-                    if let Some(error) = permanent_connect_failure(&error) {
+                    if let Some(error) = permanent_connect_failure(error) {
                         return Err(self.fail(&retry.window, StorageRoleFailure::Session(error)));
                     }
                 }
