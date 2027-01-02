@@ -442,3 +442,37 @@ async fn permanently_refused_reconnect_preserves_authentication_failure() {
         if e.class() == FailureClass::Authentication && e.operation() == Operation::Connect));
     assert!(status.failure_signal().failure().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_transient_connect_failure_can_recover_within_the_same_window() {
+    let calls = AtomicUsize::new(0);
+    let connect: TraversalReconnect = Arc::new(move || {
+        let first = calls.fetch_add(1, Ordering::Relaxed) == 0;
+        async move {
+            if !first {
+                return Ok(storage(false, false));
+            }
+            let cause = BackendSessionFailure::new(
+                Operation::Connect,
+                FailureClass::Connectivity,
+                Transience::Transient,
+                "route unavailable",
+            )
+            .unwrap();
+            Err(BackendConnectError::from_roles(identity().kind(), &cause))
+        }
+        .boxed()
+    });
+    let (session, status) = recoverable_traversal(
+        &storage(true, false),
+        TraversalRequest::new(StoragePath::root()),
+        policy(),
+        connect,
+    )
+    .unwrap();
+    let (_, result) = drain(session).await;
+    assert!(matches!(result, Ok(TraversalOutcome::Completed(_))));
+    assert_eq!(status.counters().reconnect_attempts, 2);
+    assert_eq!(status.counters().successful_recoveries, 1);
+    assert!(status.failure_signal().failure().is_none());
+}
