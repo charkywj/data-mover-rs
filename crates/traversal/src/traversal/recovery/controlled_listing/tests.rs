@@ -746,20 +746,20 @@ async fn missing_last_child_during_verification_cannot_complete() {
 }
 
 fn mixed_page() -> ListingPage {
+    reset_then_permanent("denied", FailureClass::PermissionDenied)
+}
+
+fn reset_then_permanent(name: &str, class: FailureClass) -> ListingPage {
     let mut mixed = page(&[]);
-    for (name, class) in [
-        ("reset", FailureClass::Connectivity),
-        ("denied", FailureClass::PermissionDenied),
+    for (name, class, transience) in [
+        ("reset", FailureClass::Connectivity, Transience::Transient),
+        (name, class, Transience::Permanent),
     ] {
         let error = EntryOperationFailure::new(
             StoragePath::new(name).unwrap(),
             Operation::Traverse,
             class,
-            if class == FailureClass::Connectivity {
-                Transience::Transient
-            } else {
-                Transience::Permanent
-            },
+            transience,
             "fixture child",
         )
         .unwrap();
@@ -944,24 +944,7 @@ mod session_tests;
 #[tokio::test(start_paused = true)]
 async fn controlled_replay_preserves_a_permanent_timeout_after_a_reset() {
     let (initial, _) = fixture(vec![Err(network_failure())], None);
-    let mut failed = page(&[]);
-    for (name, class, transience) in [
-        ("reset", FailureClass::Connectivity, Transience::Transient),
-        ("permanent", FailureClass::Timeout, Transience::Permanent),
-    ] {
-        let cause = EntryOperationFailure::new(
-            StoragePath::new(name).unwrap(),
-            Operation::Traverse,
-            class,
-            transience,
-            "fixture",
-        )
-        .unwrap();
-        failed.push_failure(crate::storage::listing::ChildFailure::from_failure(
-            &StoragePath::root(),
-            cause,
-        ));
-    }
+    let failed = reset_then_permanent("permanent", FailureClass::Timeout);
     let (old, _) = fixture(vec![Ok(failed.clone())], None);
     let (clean, _) = fixture(vec![], None);
     let (mut first, notification, attempts) = setup(&old, clean);
