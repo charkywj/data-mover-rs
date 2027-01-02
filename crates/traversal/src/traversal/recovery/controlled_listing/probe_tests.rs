@@ -20,18 +20,9 @@ fn probe_denials() -> [(StorageRoleFailure, FailureClass); 2] {
         )
         .unwrap(),
     );
-    let auth = StorageRoleFailure::Session(
-        BackendSessionFailure::new(
-            Operation::Observe,
-            FailureClass::Authentication,
-            Transience::Permanent,
-            "authentication failed",
-        )
-        .unwrap(),
-    );
     [
         (denied, FailureClass::PermissionDenied),
-        (auth, FailureClass::Authentication),
+        (authentication_failure(), FailureClass::Authentication),
     ]
 }
 
@@ -365,10 +356,16 @@ async fn only_named_missing_children_may_be_ignored_on_a_disconnected_page() {
 #[tokio::test(start_paused = true)]
 async fn a_later_inline_denial_invalidates_an_earlier_retryable_fault() {
     for (name, class) in [
+        ("auth-inline", FailureClass::Authentication),
         ("denied-inline", FailureClass::PermissionDenied),
         ("timeout-inline", FailureClass::Timeout),
     ] {
-        for names in [["busy-inline", name], [name, "busy-inline"]] {
+        for names in [
+            ["busy-inline", name],
+            [name, "busy-inline"],
+            ["other", name],
+            [name, "other"],
+        ] {
             let (initial, _) = fixture_with_capabilities(vec![Ok(page(&names))], None, supported());
             let (new, _) = fixture_with_capabilities(vec![], None, supported());
             assert_original_refusal(&initial, new, (Operation::Observe, class), 0, policy()).await;

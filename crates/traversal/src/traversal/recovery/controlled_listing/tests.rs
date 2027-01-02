@@ -153,6 +153,9 @@ impl Metadata for Fixture {
         if self.observation.read().is_some() {
             return None;
         }
+        if descriptor.path.as_str() == "auth-inline" {
+            return Some(Err(authentication_failure()));
+        }
         if descriptor.path.as_str() == "other" {
             return Some(Err(network_failure()));
         }
@@ -351,6 +354,18 @@ fn inline_mixed(name: &str) -> Option<MetadataObservations> {
             ..Default::default()
         }
         .build()
+        .unwrap(),
+    )
+}
+
+fn authentication_failure() -> StorageRoleFailure {
+    StorageRoleFailure::Session(
+        BackendSessionFailure::new(
+            Operation::Observe,
+            FailureClass::Authentication,
+            Transience::Permanent,
+            "authentication failed",
+        )
         .unwrap(),
     )
 }

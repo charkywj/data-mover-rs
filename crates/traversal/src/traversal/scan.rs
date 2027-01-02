@@ -341,15 +341,20 @@ impl ScanFailureSignal {
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> StorageRoleFailure {
         let (class, transience) = role_failure_class(&error);
-        let Some(kind) = network_kind(class) else {
-            return error;
-        };
-        if !retryable_probe(class, transience) {
+        let kind = network_kind(class);
+        // Siblings can finish in either order. A fatal session error survives
+        // a reset on another child, even if the worker reports the reset first.
+        let session_failure =
+            matches!(error, StorageRoleFailure::Session(_)) && class != FailureClass::Cancelled;
+        if (kind.is_some() || session_failure) && !retryable_probe(class, transience) {
             self.mixed.record(class, transience, || MixedFailure {
                 reason: error.clone(),
                 diagnostics: Vec::new(),
             });
         }
+        let Some(kind) = kind else {
+            return error;
+        };
         self.record(read, path, kind, Some(error), inline_descriptor);
         stopped_failure(read.operation(), kind)
     }
@@ -390,6 +395,8 @@ impl ScanFailureSignal {
     }
 
     pub(super) fn mixed_refusal(&self) -> Option<StorageRoleFailure> {
+        // Without a network fault the original operation owns its error.
+        self.failure.get()?;
         self.mixed.refusal.get().map(|mixed| mixed.reason.clone())
     }
 
