@@ -151,6 +151,16 @@ async fn an_existing_directory_is_success_in_either_dialect() {
     }
 }
 
+#[tokio::test]
+async fn existing_directory_lookup_preserves_route_failure() {
+    let script = Script::new(&[exist])
+        .lookup(&[|| Err(NfsError::Io(std::io::ErrorKind::HostUnreachable.into()))]);
+    let failure = failure_of(&script).await;
+    assert_eq!(failure.class, FailureClass::Connectivity);
+    assert_eq!(failure.transience, Transience::Transient);
+    assert_eq!(script.calls(), ["parent", "mkdir", "lookup"]);
+}
+
 /// The legacy helper's rsync-style replacement, kept: a non-directory in the way is removed and
 /// the directory created in its place.
 #[tokio::test]

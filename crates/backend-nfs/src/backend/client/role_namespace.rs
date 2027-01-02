@@ -135,7 +135,7 @@ async fn create_level(calls: &dyn LevelCalls) -> Result<(), NfsProtocolFailure> 
                 Attempt::Done
             }
             Err(error) if error.is_exist() => settle_existing(calls, parent, retries_left).await?,
-            Err(error) => stale_or_failed(error)?,
+            Err(error) => stale_or_failed(error, classify_error)?,
         };
         let (Attempt::Again { cause } | Attempt::AgainFresh { cause }) = &attempt else {
             return Ok(());
@@ -205,7 +205,7 @@ async fn settle_existing(
             }
         }
         // Gone again between MKDIR and LOOKUP, or the parent's handle went stale.
-        Err(error) => stale_or_failed(error),
+        Err(error) => stale_or_failed(error, super::classify_scan_read),
     }
 }
 
@@ -222,9 +222,12 @@ fn directory_now(error: &NfsError) -> bool {
     )
 }
 
-fn stale_or_failed(error: NfsError) -> Result<Attempt, NfsProtocolFailure> {
+fn stale_or_failed(
+    error: NfsError,
+    classify: fn(NfsError) -> NfsProtocolFailure,
+) -> Result<Attempt, NfsProtocolFailure> {
     let retry = is_retryable_with_invalidation(&error);
-    let cause = classify_error(error);
+    let cause = classify(error);
     if retry {
         Ok(Attempt::AgainFresh { cause })
     } else {
