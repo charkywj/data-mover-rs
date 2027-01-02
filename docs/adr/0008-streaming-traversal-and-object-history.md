@@ -92,7 +92,10 @@ policy and all subsequent reconnects. Inline decisions and additional reads use 
 capabilities with the current role. A disconnected role may invalidate its cached capabilities.
 Each replacement must match the original effective support for every family and timestamp field,
 including retries during verification and later recovery windows. Inherited and explicit declarations
-of the same support are equivalent. A change in effective support remains a conflict.
+of the same support are equivalent. Check before installation and again before accepting a
+successful replay on the current connection, including directory listings and metadata reads.
+A change in effective support ends the shared window with a conflict. Discard that replay's
+result and do not count it as a successful recovery.
 
 Listed information can settle a decision before unrelated observations. Pending dependencies
 wait for observation. Missing, unsupported, failed and not-applicable results are final states.

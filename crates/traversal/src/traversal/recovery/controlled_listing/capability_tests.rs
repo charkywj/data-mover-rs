@@ -569,3 +569,46 @@ async fn verified_admission_survives_backpressure_before_replay() {
     ));
     assert_eq!(counters.snapshot().successful_recoveries, 1);
 }
+
+async fn assert_replay_conflict(initial: Storage, new: Storage, mode: ObservationMode) {
+    let mut request = has_modified_request(mode);
+    request.consumer_completion_budget = NonZeroUsize::new(1024 * 1024);
+    let (mut session, status) =
+        recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+    assert!(session.next_item(&mut Vec::new()).await.is_none());
+    let result = session.finish().await;
+    assert!(
+        matches!(&result, Err(TraversalTerminalFailure::Session(f)) if f.class() == FailureClass::Conflict),
+        "{result:?}"
+    );
+    assert_eq!(status.counters().reconnect_attempts, 1);
+    assert_eq!(status.counters().successful_recoveries, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn controlled_listing_rejects_downgrade_during_replay() {
+    let explicit =
+        supported().with_timestamp_field(TimestampField::Modified, ObservationSupport::Supported);
+    for (before, after) in [(supported(), explicit), (explicit, supported())] {
+        let (initial, _) = fixture_with_capabilities(vec![Err(network_failure())], None, before);
+        let (new, roles) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, after);
+        *roles.on_list.write() = Some(
+            after.with_timestamp_field(TimestampField::Modified, ObservationSupport::Unsupported),
+        );
+        assert_replay_conflict(initial, new, ObservationMode::InlineOnly).await;
+        assert_eq!(roles.listings.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn controlled_metadata_rejects_downgrade_during_replay_even_with_a_value() {
+    let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
+    *old.observation.write() = Some(Err(network_failure()));
+    let (new, roles) = fixture_with_capabilities(vec![], None, supported());
+    *roles.observation.write() = Some(Ok(with_modified()));
+    *roles.on_observe.write() = Some(
+        supported().with_timestamp_field(TimestampField::Modified, ObservationSupport::Unsupported),
+    );
+    assert_replay_conflict(initial, new, ObservationMode::BestEffort).await;
+    assert!(roles.on_observe.read().is_none());
+}

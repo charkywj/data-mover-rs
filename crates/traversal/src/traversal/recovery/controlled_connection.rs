@@ -439,9 +439,19 @@ impl Connection {
     }
 
     pub(in crate::traversal) fn verified(&self, retry: &Retry) -> Result<(), StorageRoleFailure> {
+        // A replay can update cached capabilities. Query the role outside the state
+        // lock, then discard its answer if this generation has since been retired.
+        let compatible = same_metadata(self.0.initial_metadata, &retry.lease.storage);
         let mut state = self.0.state.lock();
         self.check_retry(&mut state, retry)?;
         let current = retry.lease.same_generation(&state.connection);
+        if current && !compatible {
+            let error = session_failure(
+                FailureClass::Conflict,
+                "metadata capabilities changed during traversal replay",
+            );
+            return Err(self.fail_locked(&mut state, &retry.window, error));
+        }
         if let Some(active) = state.active.as_mut()
             && let Some(verification) = &retry.pending
             && Arc::ptr_eq(&active.window, &verification.window)
@@ -595,19 +605,23 @@ fn same_storage(initial: &Storage, other: &Storage, before: MetadataCapabilities
     let (Ok(initial_ns), Ok(other_ns)) = (initial.namespace(), other.namespace()) else {
         return false;
     };
+    initial_ns.capabilities() == other_ns.capabilities()
+        && initial_ns.listing_resume_key() == other_ns.listing_resume_key()
+        && initial_ns.parked_listing_limit() == other_ns.parked_listing_limit()
+        && initial_ns.rename_context() == other_ns.rename_context()
+        && same_metadata(before, other)
+}
+
+fn same_metadata(before: MetadataCapabilities, other: &Storage) -> bool {
     let Ok(other_meta) = other.metadata() else {
         return false;
     };
     // Compare what the roles can observe. A field may inherit the same support
     // that the replacement role declares explicitly (or vice versa).
     let after = other_meta.observation_capabilities();
-    initial_ns.capabilities() == other_ns.capabilities()
-        && initial_ns.listing_resume_key() == other_ns.listing_resume_key()
-        && initial_ns.parked_listing_limit() == other_ns.parked_listing_limit()
-        && initial_ns.rename_context() == other_ns.rename_context()
-        && MetadataFamily::ALL
-            .into_iter()
-            .all(|family| before.support(family) == after.support(family))
+    MetadataFamily::ALL
+        .into_iter()
+        .all(|family| before.support(family) == after.support(family))
         && TimestampField::ALL.into_iter().all(|field| {
             before.timestamp_field_support(field) == after.timestamp_field_support(field)
         })

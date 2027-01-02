@@ -25,6 +25,7 @@ use crate::traversal::{
 struct Fixture {
     capabilities: RwLock<MetadataCapabilities>,
     on_list: RwLock<Option<MetadataCapabilities>>,
+    on_observe: RwLock<Option<MetadataCapabilities>>,
     observation: RwLock<Option<Result<MetadataObservations, StorageRoleFailure>>>,
     pages: Vec<Result<ListingPage, StorageRoleFailure>>,
     replace_after: Option<usize>,
@@ -223,6 +224,9 @@ impl Metadata for Fixture {
         _: &StoragePath,
         _: ObservationPlan,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
+        if let Some(next) = self.on_observe.write().take() {
+            *self.capabilities.write() = next;
+        }
         self.observation
             .read()
             .clone()
@@ -262,6 +266,7 @@ fn fixture_with_capabilities(
     let fixture = Arc::new(Fixture {
         capabilities: RwLock::new(capabilities),
         on_list: RwLock::new(None),
+        on_observe: RwLock::new(None),
         observation: RwLock::new(None),
         pages,
         replace_after,
