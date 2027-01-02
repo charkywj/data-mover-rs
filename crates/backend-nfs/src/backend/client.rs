@@ -328,29 +328,38 @@ impl From<StorageError> for LookupFailure {
     }
 }
 
-// Route evidence authorizes another read only for a raw socket error
-// or when the SDK permits a retry or remount. Never override write guidance.
-fn classify_scan_read(error: NfsError) -> NfsProtocolFailure {
-    let retryable = matches!(&error, NfsError::Io(_))
+// A safe resend is not evidence that the failure is transient. Surface
+// socket refusals and routing failures before starting a listing backoff.
+fn scan_socket_failure(error: &NfsError) -> Option<(FailureClass, Transience)> {
+    let retryable = matches!(error, NfsError::Io(_))
         || error.operation_outcome().is_some_and(|outcome| {
             matches!(
                 outcome.recovery,
                 nfs_rs::RecoveryAction::Retry | nfs_rs::RecoveryAction::Remount
             )
         });
-    let route_failed = matches!(
-        error.transport_error_kind(),
-        Some(
-            ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::NetworkDown
-                | ErrorKind::AddrNotAvailable
-        )
-    );
+    match error.transport_error_kind()? {
+        ErrorKind::PermissionDenied => {
+            Some((FailureClass::PermissionDenied, Transience::Permanent))
+        }
+        ErrorKind::NetworkUnreachable
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkDown
+        | ErrorKind::AddrNotAvailable
+            if retryable =>
+        {
+            Some((FailureClass::Connectivity, Transience::Transient))
+        }
+        _ => None,
+    }
+}
+
+fn classify_scan_read(error: NfsError) -> NfsProtocolFailure {
+    let socket = scan_socket_failure(&error);
     let mut failure = classify_error(error);
-    if retryable && route_failed {
-        failure.class = FailureClass::Connectivity;
-        failure.transience = Transience::Transient;
+    if let Some((class, transience)) = socket {
+        failure.class = class;
+        failure.transience = transience;
     }
     failure
 }

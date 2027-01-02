@@ -138,7 +138,8 @@ role-based S3（`crates/backend-s3/src/backend/client/role_protocol.rs` → `Fai
 
 挂载、目录列举、查找、属性和链接读取遇到原生 I/O 错误 `NetworkUnreachable`、`HostUnreachable`、
 `NetworkDown` 或 `AddrNotAvailable`，按 `Connectivity` / Transient 处理。
-SDK 包装的错误仅在允许 Retry 或 Remount 时应用此规则。根前缀查找和创建失败均保留连接阶段及协议证据。写请求结果未知时仍遵循变更操作的恢复规则。
+SDK 包装的路由错误仅在允许 Retry 或 Remount 时应用此规则。只读操作遇到套接字权限拒绝时保留 `PermissionDenied` / Permanent。
+这两类错误均直接上报，列举层不再等待重发。根前缀查找和创建失败均保留连接阶段及协议证据。写请求结果未知时仍遵循变更操作的恢复规则。
 
 | 来源 errno | 映射到 |
 |---|---|

@@ -737,6 +737,22 @@ fn read_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
             FailureClass::PermissionDenied,
         ),
         (
+            wrapped(
+                nfs_rs::RecoveryAction::Retry,
+                NfsError::Io(io::ErrorKind::PermissionDenied.into()),
+            ),
+            NfsRestart::Never,
+            FailureClass::PermissionDenied,
+        ),
+        (
+            wrapped(
+                nfs_rs::RecoveryAction::Retry,
+                NfsError::Io(io::ErrorKind::HostUnreachable.into()),
+            ),
+            NfsRestart::Never,
+            FailureClass::Connectivity,
+        ),
+        (
             wrapped(nfs_rs::RecoveryAction::Retry, timeout()),
             NfsRestart::Never,
             FailureClass::Timeout,
@@ -807,9 +823,8 @@ fn cookie_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
 }
 
 /// A handle that no longer names the directory is resolved again, a busy server backed off, a
-/// transport failure nfs-rs certifies safe to resend resent (only then: one it wants remounted is
-/// not), a rejected cookie read from the start, anything else stands — looking through nfs-rs's recovery wrapper; the class is the one
-/// every other NFS role failure gets.
+/// rejected cookie read from the start. Surface a transport failure even when the SDK
+/// permits resending the read. Check both the restart decision and the reported class.
 #[test]
 fn a_read_failure_says_what_reading_anew_could_do() {
     for (error, restart, class) in read_failure_cases()

@@ -423,7 +423,10 @@ fn server_error(error: &NfsError) -> &NfsError {
 fn restart_for(error: &NfsError) -> NfsRestart {
     // Replay safety is not connection health. Once nfs-rs reports a dead connection,
     // return it to traversal so the caller can choose checkpoint recovery immediately.
-    if error.is_connection_lost() || error.transport_error_kind() == Some(ErrorKind::TimedOut) {
+    if error.is_connection_lost()
+        || error.transport_error_kind() == Some(ErrorKind::TimedOut)
+        || super::scan_socket_failure(error).is_some()
+    {
         return NfsRestart::Never;
     }
     if let Some(outcome) = error.operation_outcome() {
