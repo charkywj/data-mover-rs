@@ -477,18 +477,35 @@ fn hdfs_role_entry(
     role_entry_failure(path, operation, class, transience)
 }
 
-pub(super) fn hdfs_connect_error(error: StorageError) -> BackendConnectError {
-    let (class, transience, session) = hdfs_role_classify(&error);
-    if session {
-        let failure = BackendSessionFailure::new(RoleOperation::Connect, class, transience, error)
-            .unwrap_or_else(|_| {
-                BackendSessionFailure::new(RoleOperation::Connect, class, transience, "HDFS session validation failed")
-                    .unwrap_or_else(|_| unreachable!("static HDFS connection diagnostic is valid"))
-            });
-        BackendConnectError::from_roles(BackendKind::Hdfs, &failure)
-    } else {
-        BackendConnectError::new(BackendKind::Hdfs, error)
+#[derive(Debug)]
+struct RootConnectionFailure(StorageError);
+
+impl std::fmt::Display for RootConnectionFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("HDFS session validation failed")
     }
+}
+
+impl std::error::Error for RootConnectionFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub(super) fn hdfs_connect_error(error: StorageError) -> BackendConnectError {
+    // Before the root is attached there is no traversal entry to report against.
+    let (class, transience, _) = hdfs_role_classify(&error);
+    if class == RoleFailureClass::Protocol && transience == RoleTransience::Unknown {
+        return BackendConnectError::new(BackendKind::Hdfs, error);
+    }
+    let failure = BackendSessionFailure::new(
+        RoleOperation::Connect,
+        class,
+        transience,
+        RootConnectionFailure(error),
+    )
+    .unwrap_or_else(|_| unreachable!("static HDFS connection diagnostic"));
+    BackendConnectError::from_roles(BackendKind::Hdfs, &failure)
 }
 
 fn hdfs_role_classify(error: &StorageError) -> (RoleFailureClass, RoleTransience, bool) {

@@ -396,6 +396,25 @@ mod tests {
     }
 
     #[test]
+    fn backend_connection_preserves_root_permission_denial() {
+        use std::error::Error;
+
+        let cause = super::hdfs_operation_error(
+            "get storage root",
+            None,
+            &HdfsError::PermissionDenied("/private/root".into()),
+        );
+        let error = super::hdfs_connect_error(cause);
+        assert!(!error.to_string().contains("/private/root"));
+        assert!(error.session_failure().is_some_and(|failure| {
+            failure.class() == FailureClass::PermissionDenied
+                && failure.source().is_some_and(|e| e.is::<StorageError>())
+                && failure.transience() == Transience::Permanent
+                && failure.operation() == crate::model::Operation::Connect
+        }), "{error:?}");
+    }
+
+    #[test]
     fn backend_connection_preserves_permanent_authentication_failure() {
         let error = super::hdfs_operation_error(
             "get storage root",
