@@ -817,18 +817,7 @@ async fn assert_child_failures(
 #[tokio::test(start_paused = true)]
 async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
     let mut mixed = mixed_page();
-    let (initial, _) = fixture(vec![Ok(mixed.clone())], None);
-    let (new, _) = fixture(vec![], None);
-    let (mut listing, signal, counters) = setup(&initial, new);
-    let (retained, _) = listing.next().await.unwrap().unwrap();
-    assert_eq!(retained.failures.len(), 2);
-    listing.connection.publish_terminal();
-    assert!(
-        signal.failure().is_some(),
-        "initial page lost the first network failure"
-    );
-    assert_eq!(counters.snapshot().reconnect_attempts, 0);
-    let (initial, _) = fixture(vec![Err(network_failure())], None);
+    assert_first_page_refusal(&mixed).await;
     let busy = EntryOperationFailure::new(
         StoragePath::new("busy").unwrap(),
         Operation::Traverse,
@@ -841,14 +830,7 @@ async fn mixed_listing_errors_cannot_be_erased_by_a_clean_replay() {
         0,
         crate::storage::listing::ChildFailure::from_failure(&StoragePath::root(), busy),
     );
-    let (new, _) = fixture(vec![Ok(mixed)], None);
-    let (mut listing, signal, counters) = setup(&initial, new);
-    assert!(
-        matches!(listing.next().await,Err(StorageRoleFailure::Entry(f)) if f.class()==FailureClass::PermissionDenied)
-    );
-    listing.connection.publish_terminal();
-    assert!(signal.failure().is_some());
-    assert_eq!(counters.snapshot().successful_recoveries, 0);
+    assert_replay_refusal(mixed, FailureClass::PermissionDenied).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -941,8 +923,12 @@ mod session_tests;
 
 #[tokio::test(start_paused = true)]
 async fn controlled_replay_preserves_a_permanent_timeout_after_a_reset() {
-    let (initial, _) = fixture(vec![Err(network_failure())], None);
     let failed = reset_then_permanent("permanent", FailureClass::Timeout);
+    assert_first_page_refusal(&failed).await;
+    assert_replay_refusal(failed, FailureClass::Timeout).await;
+}
+
+async fn assert_first_page_refusal(failed: &ListingPage) {
     let (old, _) = fixture(vec![Ok(failed.clone())], None);
     let (clean, _) = fixture(vec![], None);
     let (mut first, notification, attempts) = setup(&old, clean);
@@ -954,14 +940,21 @@ async fn controlled_replay_preserves_a_permanent_timeout_after_a_reset() {
         RemoteScanFailureKind::ConnectionLost
     );
     assert_eq!(attempts.snapshot().reconnect_attempts, 0);
+    assert_eq!(attempts.snapshot().successful_recoveries, 0);
+}
 
+async fn assert_replay_refusal(failed: ListingPage, expected: FailureClass) {
+    let (initial, _) = fixture(vec![Err(network_failure())], None);
     let (new, _) = fixture(vec![Ok(failed)], None);
     let (mut listing, signal, counters) = setup(&initial, new);
     let result = listing.next().await;
     assert!(matches!(result, Err(StorageRoleFailure::Entry(e))
-        if e.class() == FailureClass::Timeout && e.transience() == Transience::Permanent));
+        if e.class() == expected && e.transience() == Transience::Permanent));
     listing.connection.publish_terminal();
-    assert!(signal.failure().is_some());
+    assert_eq!(
+        signal.failure().unwrap().kind,
+        RemoteScanFailureKind::ConnectionLost
+    );
     assert_eq!(counters.snapshot().reconnect_attempts, 1);
     assert_eq!(counters.snapshot().successful_recoveries, 0);
 }
