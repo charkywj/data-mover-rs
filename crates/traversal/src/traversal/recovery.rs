@@ -23,6 +23,7 @@ mod attempt;
 pub(super) mod controlled_connection;
 pub(super) mod controlled_listing;
 mod counters;
+mod failure;
 use counters::RecoveryCounters;
 pub use counters::TraversalRecoveryCounters;
 mod probe;

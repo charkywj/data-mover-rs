@@ -8,8 +8,8 @@ use super::*;
 use crate::model::{BackendIdentity, MetadataObservations, ObservationPlan, StoragePath};
 use crate::storage::backends::local::test_identity;
 use crate::storage::{
-    BackendCapabilities, CapabilityAvailability, ListRequest, ListingStream, Metadata,
-    MetadataMutation, Namespace, SourceDescriptor, StorageBuilder, UnsupportedReason,
+    BackendCapabilities, BackendConnectError, CapabilityAvailability, ListRequest, ListingStream,
+    Metadata, MetadataMutation, Namespace, SourceDescriptor, StorageBuilder, UnsupportedReason,
 };
 use crate::traversal::{RemoteScanFailureKind, TraversalRecoveryCounters, TraversalRecoveryResume};
 

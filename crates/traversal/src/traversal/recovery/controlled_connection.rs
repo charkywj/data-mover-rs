@@ -12,6 +12,7 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
+use super::failure::permanent_connect_failure;
 use super::{
     RecoveryCounters, TraversalReconnect, TraversalRecoveryPolicy, TraversalRecoveryState,
     final_failure,
@@ -20,7 +21,7 @@ use crate::model::{
     BackendSessionFailure, FailureClass, MetadataCapabilities, MetadataFamily, Operation,
     TimestampField, Transience,
 };
-use crate::storage::{BackendConnectError, CapabilityUnavailable, Storage, StorageRoleFailure};
+use crate::storage::{CapabilityUnavailable, Storage, StorageRoleFailure};
 use crate::traversal::scan::RetainedOperation;
 use crate::traversal::{RemoteScanFailure, ScanFailureSignal};
 
@@ -368,7 +369,7 @@ impl Connection {
                 }
                 Err(error) => {
                     if let Some(error) = permanent_connect_failure(&error) {
-                        return Err(self.fail(&retry.window, error));
+                        return Err(self.fail(&retry.window, StorageRoleFailure::Session(error)));
                     }
                 }
             }
@@ -571,31 +572,6 @@ fn session_failure(class: FailureClass, diagnostic: &'static str) -> StorageRole
         )
         .unwrap_or_else(|_| unreachable!("static controlled recovery diagnostic")),
     )
-}
-
-fn permanent_connect_failure(error: &BackendConnectError) -> Option<StorageRoleFailure> {
-    if error.is_not_compiled() {
-        return Some(session_failure(
-            FailureClass::Unsupported,
-            "reconnect backend is unavailable",
-        ));
-    }
-    if error.session_failure().is_none() {
-        return Some(session_failure(
-            FailureClass::Protocol,
-            "backend reconnect returned no retry classification",
-        ));
-    }
-    error
-        .session_failure()
-        .filter(|cause| {
-            !matches!(
-                cause.class(),
-                FailureClass::Connectivity | FailureClass::Timeout | FailureClass::Throttled
-            ) || cause.transience() == Transience::Permanent
-        })
-        .cloned()
-        .map(StorageRoleFailure::Session)
 }
 
 fn same_storage(initial: &Storage, other: &Storage, before: MetadataCapabilities) -> bool {

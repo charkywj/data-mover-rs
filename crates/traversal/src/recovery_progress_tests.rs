@@ -412,3 +412,33 @@ async fn refusal_stops_a_blocked_drain_without_publishing_a_network_failure() {
     assert_eq!(recovery.counters.snapshot().successful_recoveries, 0);
     assert!(recovery.failure.failure().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn permanently_refused_reconnect_preserves_authentication_failure() {
+    let connect: TraversalReconnect = Arc::new(|| {
+        async {
+            let error = BackendSessionFailure::new(
+                Operation::Connect,
+                FailureClass::Authentication,
+                Transience::Permanent,
+                "fixture refused credentials",
+            )
+            .unwrap();
+            Err(BackendConnectError::from_roles(identity().kind(), &error))
+        }
+        .boxed()
+    });
+    let (session, status) = recoverable_traversal(
+        &storage(true, false),
+        TraversalRequest::new(StoragePath::root()),
+        policy(),
+        connect,
+    )
+    .unwrap();
+    let (_, result) = drain(session).await;
+    assert_eq!(status.counters().reconnect_attempts, 1);
+    assert_eq!(status.counters().successful_recoveries, 0);
+    assert!(matches!(result, Err(TraversalTerminalFailure::Session(e))
+        if e.class() == FailureClass::Authentication && e.operation() == Operation::Connect));
+    assert!(status.failure_signal().failure().is_none());
+}

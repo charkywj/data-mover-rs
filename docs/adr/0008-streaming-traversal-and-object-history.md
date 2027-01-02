@@ -79,12 +79,18 @@ applies it to every field without an explicit override. Support does not guarant
 particular entry.
 
 Ordinary recovery repeats admission on each fresh connection before probing the failed read.
-The probe omits unavailable optional metadata according to that admission. If no additional
-metadata call remains, a fresh stat of the failed path must still verify connectivity.
+The probe omits unavailable optional metadata according to that admission, including when
+the original failure came from inline observation. If no additional metadata call remains,
+a fresh stat of the failed path must still verify connectivity. An inline role can return
+`None` after that stat. Replay then resolves the entry under the final observation policy.
+A failed stat itself is probed with its original freshness requirement.
 The probe may update the role's capability cache. After a successful probe, admission runs
 again before reporting recovery. Replay uses that final snapshot, even when draining the old
 output delays handoff. A refusal at either check ends the attempt with a configuration error.
 It produces no `Resumed` event, successful recovery count or terminal network failure.
+Authentication and permission refusals during reconnect or verification end recovery with
+their typed cause. A permanent refusal is never retried as the initial transport fault.
+Only a retryable transport failure or throttling can lead to another reconnect attempt.
 The recovery watch describes activity. After closure, its last value can still be `Recovering`.
 Observers stop when `changed()` returns an error. Consumers drain the item stream independently
 and use `TraversalSession::finish()` to distinguish configuration refusal, cancellation and failure.
@@ -149,6 +155,11 @@ A mismatch refuses resume. Oversized frontiers suppress checkpoint emission rath
 dropping pending work. The initial checkpoint format is v1, including these fingerprint rules.
 The version field identifies the persisted format independently of the crate's release version;
 future incompatible published formats require a new version and unknown versions are refused.
+
+When an ordinary restart interrupts delivery of a segmented history, the old attempt finishes
+the current group before emitting `Resumed`. A broken group cannot be followed by a successful
+restart. Caller cancellation and the original recovery deadline still apply while output is
+blocked.
 
 These scan checkpoints are independent of destination-resident transfer recovery (ADR-0006).
 
