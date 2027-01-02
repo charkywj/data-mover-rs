@@ -329,33 +329,46 @@ impl From<StorageError> for LookupFailure {
     }
 }
 
-/// Carries the root-check failure through legacy client methods returning `StorageError`.
-struct RootRefreshFailure(NfsProtocolFailure);
+/// Carries LOOKUP and root-check failures through legacy client methods returning `StorageError`.
+struct LookupProtocolFailure(NfsProtocolFailure);
 
-impl fmt::Debug for RootRefreshFailure {
+impl fmt::Debug for LookupProtocolFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, formatter)
     }
 }
 
-impl fmt::Display for RootRefreshFailure {
+impl fmt::Display for LookupProtocolFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "NFS root binding check failed ({:?}, {:?})",
+            "NFS lookup failed ({:?}, {:?})",
             self.0.class, self.0.transience
         )
     }
 }
 
-impl Error for RootRefreshFailure {
+impl Error for LookupProtocolFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         self.0.cause.as_deref().map(|cause| cause as &dyn Error)
     }
 }
 
-fn legacy_root_refresh_failure(error: NfsProtocolFailure) -> StorageError {
-    io::Error::other(RootRefreshFailure(error)).into()
+fn connection_failure(
+    context: &'static str,
+    failure: &NfsProtocolFailure,
+) -> BackendSessionFailure {
+    BackendSessionFailure::new(
+        Operation::Connect,
+        failure.class,
+        failure.transience,
+        diagnostic(format_args!("{context}"), failure),
+    )
+    .unwrap_or_else(|_| unreachable!("bounded, NUL-free connection diagnostic"))
+}
+
+fn legacy_lookup_failure(error: NfsProtocolFailure) -> StorageError {
+    io::Error::other(LookupProtocolFailure(error)).into()
 }
 
 /// 检测调用方可通过"清除路径缓存 + 刷新 `root_fh` + 重试"恢复的错误。
@@ -527,7 +540,7 @@ fn classify_role_error(error: StorageError) -> NfsProtocolFailure {
     if let StorageError::IoError(ref error) = error
         && let Some(refresh) = error
             .get_ref()
-            .and_then(|source| source.downcast_ref::<RootRefreshFailure>())
+            .and_then(|source| source.downcast_ref::<LookupProtocolFailure>())
     {
         return refresh.0.clone();
     }
@@ -1498,16 +1511,7 @@ impl NFSStorage {
         // Keep the original failure for the caller's connection recovery policy.
         let mount = nfs_rs::parse_url_and_mount(&nfs_url)
             .await
-            .map_err(|error| {
-                let failure = classify_error(error);
-                BackendSessionFailure::new(
-                    Operation::Connect,
-                    failure.class,
-                    failure.transience,
-                    diagnostic(format_args!("NFS mount failed"), &failure),
-                )
-                .unwrap_or_else(|_| unreachable!("bounded, NUL-free mount diagnostic"))
-            })?;
+            .map_err(|error| connection_failure("NFS mount failed", &classify_error(error)))?;
 
         let mount_fh = mount.getfh().await;
         let rsize = u64::from(mount.get_max_read_size());
@@ -1686,7 +1690,7 @@ impl NFSStorage {
             .await
             .map_err(|failure| match failure {
                 LookupFailure::Storage(error) => error,
-                LookupFailure::Refresh(error) => legacy_root_refresh_failure(error),
+                LookupFailure::Refresh(error) => legacy_lookup_failure(error),
                 // NOENT once the retries are spent: the component really is absent.
                 // Delete callers may treat it as idempotent success.
                 LookupFailure::Component { dirname, error } if is_nfs_noent(&error) => {
@@ -1694,8 +1698,8 @@ impl NFSStorage {
                         "Directory '{dirname}' not found: {error}"
                     ))
                 }
-                LookupFailure::Component { dirname, error } => {
-                    StorageError::NfsError(format!("Failed to lookup directory {dirname}: {error}"))
+                LookupFailure::Component { error, .. } => {
+                    legacy_lookup_failure(classify_error(error))
                 }
             })
     }
@@ -2103,7 +2107,12 @@ pub async fn create_nfs_role_storage(
     let identity = crate::storage::endpoint::nfs(url)
         .map_err(|error| StorageError::UrlParseError(error.to_string()))?;
     let (storage, root_dir) = NFSStorage::mount_and_build(url, block_size, concurrency).await?;
-    let storage = storage.attach_root(root_dir, ensure_dir).await?;
+    let storage = storage
+        .attach_root(root_dir, ensure_dir)
+        .await
+        .map_err(|error| {
+            connection_failure("NFS prefix attachment failed", &classify_role_error(error))
+        })?;
     let path_encoding = storage.path_encoding;
     crate::storage::backends::nfs::connect(Arc::new(storage), identity, path_encoding)
         .map_err(|error| StorageError::ConfigError(error.to_string()).into())

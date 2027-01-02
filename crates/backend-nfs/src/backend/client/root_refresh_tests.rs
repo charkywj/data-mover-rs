@@ -460,3 +460,29 @@ async fn read_role_retains_sdk_open_refusal() {
     .await
     .unwrap_or_else(|error| panic!("NFSv3 read fixture timed out: {error}"));
 }
+
+#[tokio::test]
+async fn prefix_connection_preserves_lookup_refusal() {
+    timeout(Duration::from_secs(5), async {
+        let (url, _, task) = start_server(RootReply::Same).await;
+        let url = url.replace(":configured?", ":configured/denied?");
+        let Err(error) = create_nfs_role_storage(&url, None, false, None).await else {
+            panic!("the configured prefix should be denied");
+        };
+        let failure = error
+            .downcast_ref::<crate::model::BackendSessionFailure>()
+            .unwrap();
+        assert_eq!(failure.operation(), crate::model::Operation::Connect);
+        assert_eq!(failure.class(), FailureClass::PermissionDenied);
+        assert_eq!(failure.transience(), Transience::Permanent);
+        let sdk = std::iter::successors(failure.source(), |&e| e.source())
+            .find_map(|source| source.downcast_ref::<NfsError>());
+        assert!(matches!(
+            sdk,
+            Some(NfsError::Nfs3(Nfs3ErrorCode::NFS3ERR_ACCES))
+        ));
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
