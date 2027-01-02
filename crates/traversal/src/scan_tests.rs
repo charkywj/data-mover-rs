@@ -394,6 +394,7 @@ async fn changed_inline_descriptor_recovers_without_reusing_stale_facts() {
         target
             .probe(&storage, &signal, CancellationToken::new())
             .await
+            .unwrap()
     );
     assert!(signal.failure().is_none());
 }
@@ -422,6 +423,7 @@ async fn replaced_bound_identity_recovers_with_a_fresh_checkpoint_replay() {
         target
             .probe(&storage, &signal, CancellationToken::new())
             .await
+            .unwrap()
     );
     assert!(signal.failure().is_none());
 }
@@ -447,11 +449,10 @@ async fn an_unchanged_identity_conflict_does_not_prove_network_recovery() {
         target.clone(),
         RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
     );
-    assert!(
-        !target
-            .probe(&storage, &signal, CancellationToken::new())
-            .await
-    );
+    assert!(matches!(
+        target.probe(&storage, &signal, CancellationToken::new()).await,
+        Err(StorageRoleFailure::Entry(e)) if e.class() == FailureClass::Conflict
+    ));
     assert!(signal.recovered_at().is_none());
 }
 
@@ -480,10 +481,9 @@ async fn current_descriptor_does_not_prove_a_historical_version_changed() {
         target.clone(),
         RecoveryBudget::new(Instant::now() + Duration::from_secs(1)),
     );
-    assert!(
-        !target
-            .probe(&storage, &signal, CancellationToken::new())
-            .await
-    );
+    assert!(matches!(
+        target.probe(&storage, &signal, CancellationToken::new()).await,
+        Err(StorageRoleFailure::Entry(e)) if e.class() == FailureClass::Conflict
+    ));
     assert!(signal.recovered_at().is_none());
 }

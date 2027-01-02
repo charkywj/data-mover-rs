@@ -691,3 +691,61 @@ async fn unavailable_inline_acl_probes_the_original_path_without_the_old_plan() 
         assert!(roles.observed_plan.read().is_none());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn permanent_probe_denial_is_not_retried_as_the_original_disconnect() {
+    let denied = StorageRoleFailure::Entry(
+        EntryOperationFailure::new(
+            StoragePath::new("file").unwrap(),
+            Operation::Observe,
+            FailureClass::PermissionDenied,
+            Transience::Permanent,
+            "stat denied",
+        )
+        .unwrap(),
+    );
+    let auth = StorageRoleFailure::Session(
+        BackendSessionFailure::new(
+            Operation::Observe,
+            FailureClass::Authentication,
+            Transience::Permanent,
+            "authentication failed",
+        )
+        .unwrap(),
+    );
+    for (failure, class) in [
+        (denied, FailureClass::PermissionDenied),
+        (auth, FailureClass::Authentication),
+    ] {
+        let before = supported().with(MetadataFamily::Acl, ObservationSupport::Supported);
+        let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, before);
+        *old.observation.write() = Some(Err(network_failure()));
+        let after = supported().with(MetadataFamily::Acl, ObservationSupport::Unsupported);
+        let (new, roles) = fixture_with_capabilities(vec![], None, after);
+        *roles.fresh_error.write() = Some(failure);
+        let request = modified_request().observation_plan(
+            ObservationPlan::default()
+                .with_acl(ObservationMode::BestEffort)
+                .with_timestamps(ObservationMode::InlineOnly),
+        );
+        let (mut session, status) =
+            recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+        while let Some(item) = session.next_item(&mut Vec::new()).await {
+            assert!(!matches!(item, TraversalItem::Resumed(_)));
+        }
+        let result = session.finish().await;
+        assert_eq!(status.counters().reconnect_attempts, 1);
+        assert_eq!(status.counters().successful_recoveries, 0);
+        assert!(
+            matches!(result, Err(TraversalTerminalFailure::Session(ref e))
+            if e.class() == class && e.operation() == Operation::Observe && e.transience()==Transience::Permanent),
+            "{result:?}"
+        );
+        assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *roles.fresh_path.read(),
+            Some(StoragePath::new("file").unwrap())
+        );
+        assert!(status.failure_signal().failure().is_none());
+    }
+}

@@ -29,6 +29,7 @@ struct Fixture {
     observed_plan: RwLock<Option<ObservationPlan>>,
     observed_path: RwLock<Option<StoragePath>>,
     fresh_path: RwLock<Option<StoragePath>>,
+    fresh_error: RwLock<Option<StorageRoleFailure>>,
     inline_plan: RwLock<Option<ObservationPlan>>,
     observation: RwLock<Option<Result<MetadataObservations, StorageRoleFailure>>>,
     pages: Vec<Result<ListingPage, StorageRoleFailure>>,
@@ -58,6 +59,9 @@ impl Namespace for Fixture {
         if fresh {
             self.fresh_stats.fetch_add(1, Ordering::Relaxed);
             *self.fresh_path.write() = Some(path.clone());
+            if let Some(error) = self.fresh_error.read().clone() {
+                return Err(error);
+            }
             if self.stall.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
@@ -278,6 +282,7 @@ fn fixture_with_capabilities(
         observed_plan: RwLock::new(None),
         observed_path: RwLock::new(None),
         fresh_path: RwLock::new(None),
+        fresh_error: RwLock::new(None),
         inline_plan: RwLock::new(None),
         observation: RwLock::new(None),
         pages,

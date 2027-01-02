@@ -7,10 +7,12 @@ use tokio::time::sleep;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{Ready, RecoveryCounters, TraversalReconnect, TraversalRecoveryState, Window};
-use crate::model::MetadataCapabilities;
-use crate::storage::Storage;
+use crate::model::{
+    BackendSessionFailure, EntryOperationFailure, FailureClass, MetadataCapabilities, Transience,
+};
+use crate::storage::{Storage, StorageRoleFailure};
 use crate::traversal::scan::{RecoveryTarget, RetainedOperation};
-use crate::traversal::{ScanFailureSignal, TraversalRequest};
+use crate::traversal::{ScanFailureSignal, TraversalRequest, TraversalTerminalFailure};
 
 pub(super) struct Probe {
     pub(super) window: Arc<Window>,
@@ -87,11 +89,15 @@ impl ProbeContext {
             let admit = || {
                 source
                     .validate_metadata(&self.request)
-                    .inspect_err(|error| self.window.budget.refuse(*error))
+                    .inspect_err(|error| {
+                        self.window
+                            .budget
+                            .refuse(TraversalTerminalFailure::Configuration(*error))
+                    })
                     .ok()
             };
             let before = admit()?;
-            if self.verify(&storage, &guard, before.capabilities).await {
+            if self.verify(&storage, &guard, before.capabilities).await? {
                 let admission = admit()?;
                 return Some(Ready {
                     source,
@@ -107,18 +113,61 @@ impl ProbeContext {
         storage: &Storage,
         guard: &ScanFailureSignal,
         capabilities: MetadataCapabilities,
-    ) -> bool {
+    ) -> Option<bool> {
         let Some(mut target) = self.target.clone() else {
-            return false;
+            return Some(false);
         };
         target.apply_capabilities(capabilities);
         guard.watch_recovery(target.clone(), self.window.budget.clone());
-        let verified = tokio::select! {
+        let result = tokio::select! {
             biased;
-            () = self.request.cancel.cancelled() => return false,
-            () = self.window.budget.exhausted() => return false,
+            () = self.request.cancel.cancelled() => return None,
+            () = self.window.budget.exhausted() => return None,
             result = target.probe(storage, guard, self.request.cancel.child_token()) => result,
         };
-        verified && guard.failure().is_none() && !self.window.budget.is_exhausted()
+        match result {
+            Ok(verified) => {
+                Some(verified && guard.failure().is_none() && !self.window.budget.is_exhausted())
+            }
+            Err(error) => {
+                let reason = guard
+                    .mixed_metadata_failure()
+                    .map(|(cause, _)| cause)
+                    .or_else(|| guard.failure().and_then(|failure| failure.source))
+                    .unwrap_or(error);
+                let failure = probe_failure(reason);
+                if retryable(&failure) {
+                    return Some(false);
+                }
+                self.window
+                    .budget
+                    .refuse(TraversalTerminalFailure::Session(failure));
+                None
+            }
+        }
+    }
+}
+
+fn retryable(error: &BackendSessionFailure) -> bool {
+    matches!(
+        error.class(),
+        FailureClass::Connectivity | FailureClass::Timeout | FailureClass::Throttled
+    ) && error.transience() != Transience::Permanent
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("entry verification failed during traversal recovery")]
+struct ProbeEntry(#[source] EntryOperationFailure);
+
+fn probe_failure(reason: StorageRoleFailure) -> BackendSessionFailure {
+    match reason {
+        StorageRoleFailure::Session(error) => error,
+        StorageRoleFailure::Entry(error) => BackendSessionFailure::new(
+            error.operation(),
+            error.class(),
+            error.transience(),
+            ProbeEntry(error),
+        )
+        .unwrap_or_else(|_| unreachable!("static recovery diagnostic")),
     }
 }

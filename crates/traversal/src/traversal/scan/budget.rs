@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
-use crate::traversal::TraversalConfigurationError;
+use crate::traversal::TraversalTerminalFailure;
 
 #[derive(Clone)]
 pub(in crate::traversal) struct RecoveryBudget(Arc<Shared>);
@@ -16,12 +16,12 @@ struct Shared {
     changed: Notify,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum State {
     Active(Instant),
     Completed,
     Exhausted,
-    Refused(TraversalConfigurationError),
+    Refused(TraversalTerminalFailure),
 }
 
 impl RecoveryBudget {
@@ -45,7 +45,7 @@ impl RecoveryBudget {
 
     // A probe runs concurrently with the old attempt draining its output.
     // Both must see the same terminal cause, even when the output is blocked.
-    pub(in crate::traversal) fn refuse(&self, error: TraversalConfigurationError) {
+    pub(in crate::traversal) fn refuse(&self, error: TraversalTerminalFailure) {
         let mut state = self.0.state.lock();
         if matches!(*state, State::Active(deadline) if Instant::now() < deadline) {
             *state = State::Refused(error);
@@ -54,9 +54,9 @@ impl RecoveryBudget {
         self.0.changed.notify_waiters();
     }
 
-    pub(in crate::traversal) fn refusal(&self) -> Option<TraversalConfigurationError> {
-        match *self.0.state.lock() {
-            State::Refused(error) => Some(error),
+    pub(in crate::traversal) fn refusal(&self) -> Option<TraversalTerminalFailure> {
+        match &*self.0.state.lock() {
+            State::Refused(error) => Some(error.clone()),
             _ => None,
         }
     }
@@ -83,7 +83,7 @@ impl RecoveryBudget {
             let changed = self.0.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let state = *self.0.state.lock();
+            let state = self.0.state.lock().clone();
             match state {
                 State::Active(deadline) if Instant::now() < deadline => {
                     tokio::select! {

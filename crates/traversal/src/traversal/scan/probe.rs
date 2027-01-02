@@ -54,9 +54,9 @@ impl RecoveryTarget {
         storage: &Storage,
         guard: &ScanFailureSignal,
         cancel: CancellationToken,
-    ) -> bool {
+    ) -> Result<bool, StorageRoleFailure> {
         let (Ok(namespace), Ok(metadata)) = (storage.namespace(), storage.metadata()) else {
-            return false;
+            return Ok(false);
         };
         let namespace = GuardedNamespace {
             inner: namespace,
@@ -67,19 +67,18 @@ impl RecoveryTarget {
             guard: guard.clone(),
         };
         let result = self.read_probe(&namespace, &metadata, guard, cancel).await;
-        let verified = match result {
-            Ok(()) => true,
-            Err(StorageRoleFailure::Entry(error)) => match error.class() {
-                FailureClass::NotFound => true,
-                FailureClass::Conflict => self.target_changed(&namespace).await,
-                _ => false,
-            },
-            Err(StorageRoleFailure::Session(_)) => false,
-        };
-        if verified {
-            guard.record_success(&self.read, &self.path, false);
+        match result {
+            Ok(()) => {}
+            Err(StorageRoleFailure::Entry(error)) if error.class() == FailureClass::NotFound => {}
+            Err(StorageRoleFailure::Entry(error)) if error.class() == FailureClass::Conflict => {
+                if !self.target_changed(&namespace).await? {
+                    return Err(StorageRoleFailure::Entry(error));
+                }
+            }
+            Err(error) => return Err(error),
         }
-        verified && guard.recovered_at().is_some()
+        guard.record_success(&self.read, &self.path, false);
+        Ok(guard.recovered_at().is_some())
     }
 
     async fn read_probe(
@@ -149,18 +148,18 @@ impl RecoveryTarget {
         }
     }
 
-    async fn target_changed(&self, namespace: &GuardedNamespace) -> bool {
-        let Ok(current) = namespace.stat(&self.path, false).await else {
-            return false;
+    async fn target_changed(
+        &self,
+        namespace: &GuardedNamespace,
+    ) -> Result<bool, StorageRoleFailure> {
+        let (ScanRead::BoundMetadata(_, identity)
+        | ScanRead::CopyMetadata(_, identity)
+        | ScanRead::VersionMetadata(_, SourceVersion::Current, identity)) = &self.read
+        else {
+            return Ok(false);
         };
-        match &self.read {
-            ScanRead::BoundMetadata(_, identity)
-            | ScanRead::CopyMetadata(_, identity)
-            | ScanRead::VersionMetadata(_, SourceVersion::Current, identity) => {
-                current.source_identity != *identity
-            }
-            _ => false,
-        }
+        let current = namespace.stat(&self.path, false).await?;
+        Ok(current.source_identity != *identity)
     }
 
     async fn listing_probe(

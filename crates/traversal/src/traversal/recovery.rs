@@ -231,7 +231,7 @@ impl Window {
                     return Ok(TraversalOutcome::Cancelled);
                 }
                 if let Some(error) = self.budget.refusal() {
-                    return Err(TraversalTerminalFailure::Configuration(error));
+                    return Err(error);
                 }
                 self.failure.publish_failure(self.first.clone());
                 self.state.send_replace(TraversalRecoveryState::Failed {
