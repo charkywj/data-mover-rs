@@ -9,7 +9,7 @@
 //!   applies `storage::create_directory_all`'s rule for a refused level: an entry
 //!   `PermissionDenied` costs one probe of that level and counts as "this level exists" only when
 //!   it is a directory; a probe that fails beyond the level (`Cancelled`, `Connectivity`,
-//!   `Authentication`, `Throttled`) reports itself; otherwise the refusal stands.
+//!   `Timeout`, `Authentication`, `Throttled`) reports itself; otherwise the refusal stands.
 //! - [`NFSStorage::role_create_file_exclusive`] creates those levels, then CREATEs the file
 //!   exclusively, classifying the server's answer itself (`classify_error`, keeping its status). A
 //!   parent that is gone once its stale cached handle was forgotten — deleted after this process
@@ -171,6 +171,7 @@ fn outlives_the_level(probe: &NfsProtocolFailure) -> bool {
         probe.class,
         FailureClass::Cancelled
             | FailureClass::Connectivity
+            | FailureClass::Timeout
             | FailureClass::Authentication
             | FailureClass::Throttled
     )

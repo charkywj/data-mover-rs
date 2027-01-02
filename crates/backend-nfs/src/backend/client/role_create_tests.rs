@@ -111,6 +111,7 @@ async fn a_failure_beyond_the_level_is_not_tagged_with_it() {
     for class in [
         FailureClass::Cancelled,
         FailureClass::Connectivity,
+        FailureClass::Timeout,
         FailureClass::Authentication,
         FailureClass::Throttled,
     ] {
@@ -193,6 +194,7 @@ async fn a_probe_that_fails_beyond_the_level_reports_itself() {
     for class in [
         FailureClass::Cancelled,
         FailureClass::Connectivity,
+        FailureClass::Timeout,
         FailureClass::Authentication,
         FailureClass::Throttled,
     ] {

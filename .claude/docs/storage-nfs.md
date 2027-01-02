@@ -323,7 +323,7 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
   （`StorageEnum`、legacy `create_file` / `rename`）仍用 legacy 递归版，**行为不变**。
 - **role 写路径建父目录**（`src/storage/backends/nfs/client/role_create.rs`，2026-09-27）：staged 的 `create_empty_open`（独占 CREATE，
   stage / 指针临时名）与 `Staged` / `Namespace` 的 `rename` 先 `role_create_all(父目录)`：从句柄缓存里最深的一层往下
-  逐层调一层 MKDIR，被拒（条目 `PermissionDenied`）的层 LOOKUP 一次，是目录则继续，探测 `Cancelled` / `Connectivity` /
+  逐层调一层 MKDIR，被拒（条目 `PermissionDenied`）的层 LOOKUP 一次，是目录则继续，探测 `Cancelled` / `Connectivity` / `Timeout` /
   `Authentication` / `Throttled` 报探测的失败，否则报原来的拒绝 —— 与 `storage::create_directory_all` 同一规则。
   整条父路径都在缓存里 → 零 RPC。独占 CREATE 的回答直接 `classify_error`（`ACCES` / `ROFS` → `PermissionDenied` /
   Permanent，保留状态名）；`STALE` → 忘掉缓存再解析父目录，父目录已被外部删掉（`NotFound`）→ 同一次调用里
@@ -335,7 +335,7 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
   `NfsProtocolFailure::at_level` 记下那一层，`role_failure` / `entry_scoped` 把条目失败的路径改成那一层，操作不变，诊断写
   为哪个条目建（``creating a missing parent directory of `<条目>` (<操作>): <状态>``；`Namespace::rename` 写目的路径）。
   嵌套（一层 MKDIR 里重建消失的已缓存父目录）保留嵌套调用报出的那层（更靠上的祖先）；与该层无关的失败（`Cancelled` /
-  `Connectivity` / `Authentication` / `Throttled`）不打层；层路径是规范化的拼法（写 `d//a/f` 时父目录层报成 `d/a`）；目的端 prepare 的
+  `Connectivity` / `Timeout` / `Authentication` / `Throttled`）不打层；层路径是规范化的拼法（写 `d//a/f` 时父目录层报成 `d/a`）；目的端 prepare 的
   `transient_collision` 不把它当撞名。此前一律报在要写 / 改名的条目上。
 - 一层：句柄缓存里已有该目录 → 成功、零 RPC（与 legacy 最深缓存层一样；外部删掉了缓存过的目录时，下一层 MKDIR
   会 `STALE` → 忘掉缓存再解析父目录 → `NotFound` → **同一次调用里重建父目录一次**（`role_create_all`，逐层）再建
