@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::io::{Error as IoError, ErrorKind};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -298,10 +299,38 @@ pub(super) fn classify(
     classified_failure(path, operation, class, transience, diagnostic)
 }
 
+// The SDK's connection-loss list omits socket routing errors. Restrict
+// this fallback to reads and connection setup with a known outcome.
+fn socket_failure(error: &SmbError, operation: Operation) -> Option<(FailureClass, Transience)> {
+    match operation {
+        Operation::Traverse | Operation::Observe | Operation::Read => {}
+        Operation::Connect if !error.outcome_unknown() => {}
+        _ => return None,
+    }
+    let io = match error {
+        SmbError::IoError(io) => io,
+        SmbError::TransportError(t) => t.source()?.downcast_ref::<IoError>()?,
+        _ => return None,
+    };
+    match io.kind() {
+        ErrorKind::NetworkUnreachable
+        | ErrorKind::HostUnreachable
+        | ErrorKind::NetworkDown
+        | ErrorKind::AddrNotAvailable => Some((FailureClass::Connectivity, Transience::Transient)),
+        ErrorKind::PermissionDenied => {
+            Some((FailureClass::PermissionDenied, Transience::Permanent))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn smb_error_class(
     error: &SmbError,
     operation: Operation,
 ) -> (FailureClass, Transience) {
+    if let Some(cause) = socket_failure(error, operation) {
+        return cause;
+    }
     if let Some(class) = network_class(error, operation) {
         return (class, Transience::Transient);
     }
@@ -425,6 +454,9 @@ fn classify_status(status: u32) -> (FailureClass, Transience) {
         | STATUS_ACCOUNT_EXPIRED
         | STATUS_PASSWORD_MUST_CHANGE => {
             return (FailureClass::Authentication, Transience::Permanent);
+        }
+        super::protocol::STATUS_PRIVILEGE_NOT_HELD => {
+            return (FailureClass::PermissionDenied, Transience::Permanent);
         }
         STATUS_NOT_A_DIRECTORY => return (FailureClass::Conflict, Transience::Permanent),
         STATUS_CANNOT_DELETE => return (FailureClass::PermissionDenied, Transience::Unknown),
@@ -552,6 +584,30 @@ mod network_classification_tests {
 
     use super::*;
     #[test]
+    fn route_errors_during_verification_keep_their_connection_class() {
+        for error in [
+            SmbError::IoError(IoError::from(ErrorKind::HostUnreachable)),
+            SmbError::TransportError(IoError::from(ErrorKind::NetworkUnreachable).into()),
+        ] {
+            for operation in [
+                Operation::Connect,
+                Operation::Traverse,
+                Operation::Observe,
+                Operation::Read,
+            ] {
+                assert_eq!(
+                    smb_error_class(&error, operation),
+                    (FailureClass::Connectivity, Transience::Transient)
+                );
+            }
+            assert_eq!(
+                smb_error_class(&error, Operation::Write),
+                (FailureClass::Protocol, Transience::Unknown)
+            );
+        }
+    }
+
+    #[test]
     fn server_io_timeout_is_not_a_confirmed_disconnect() {
         assert_eq!(
             classify_status(Status::IoTimeout as u32),
@@ -566,12 +622,24 @@ mod network_classification_tests {
 
     #[test]
     fn non_network_transport_faults_do_not_become_connection_loss() {
-        for kind in [ErrorKind::InvalidData, ErrorKind::PermissionDenied] {
+        for (kind, class, transience) in [
+            (
+                ErrorKind::InvalidData,
+                FailureClass::Protocol,
+                Transience::Unknown,
+            ),
+            (
+                ErrorKind::PermissionDenied,
+                FailureClass::PermissionDenied,
+                Transience::Permanent,
+            ),
+        ] {
             let error = smb_domain::Error::TransportError(IoError::from(kind).into());
-            assert!(
-                matches!(classify(&StoragePath::root(), Operation::Traverse, &error),
-                StorageRoleFailure::Entry(failure) if failure.class() == FailureClass::Protocol)
-            );
+            assert!(matches!(
+                classify(&StoragePath::root(), Operation::Traverse, &error),
+                StorageRoleFailure::Entry(failure)
+                    if failure.class() == class && failure.transience() == transience
+            ));
         }
     }
 

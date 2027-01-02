@@ -17,7 +17,7 @@ use crate::model::{EntryKind, StoragePath};
 // The pinned client does not list these statuses in its Status enum.
 const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 const STATUS_MEDIA_WRITE_PROTECTED: u32 = 0xC000_00A2;
-const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061;
+pub(super) const STATUS_PRIVILEGE_NOT_HELD: u32 = 0xC000_0061;
 const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
 const STATUS_OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003A;
 const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035;

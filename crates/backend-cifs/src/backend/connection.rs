@@ -1,7 +1,5 @@
 //! Private CIFS connection, policy negotiation, and role composition.
 
-use std::error::Error;
-use std::io::{Error as IoError, ErrorKind};
 use std::num::NonZeroUsize;
 
 use super::protocol::CifsRootError;
@@ -61,28 +59,8 @@ pub async fn connect_backend(config: CifsBackendConfig) -> Result<Storage, Backe
 struct SmbConnectError<E>(#[source] E);
 
 fn smb_connect_error(error: smb_domain::Error) -> BackendConnectError {
-    // The SDK's connection-loss list omits local routing failures. Inspect
-    // only raw socket errors, never an uncertain mutation or server status.
-    let io = match &error {
-        smb_domain::Error::IoError(io) => Some(io),
-        smb_domain::Error::TransportError(t) => {
-            t.source().and_then(|e| e.downcast_ref::<IoError>())
-        }
-        _ => None,
-    };
-    let classification = match io.map(IoError::kind) {
-        Some(
-            ErrorKind::NetworkUnreachable
-            | ErrorKind::HostUnreachable
-            | ErrorKind::NetworkDown
-            | ErrorKind::AddrNotAvailable,
-        ) if !error.outcome_unknown() => (FailureClass::Connectivity, Transience::Transient),
-        Some(ErrorKind::PermissionDenied) => {
-            (FailureClass::PermissionDenied, Transience::Permanent)
-        }
-        _ => super::source::smb_error_class(&error, Operation::Connect),
-    };
-    connection_failure(classification.0, classification.1, error)
+    let (class, transience) = super::source::smb_error_class(&error, Operation::Connect);
+    connection_failure(class, transience, error)
 }
 
 fn connection_failure(
@@ -132,6 +110,9 @@ async fn create_cifs_role_storage(
 
 #[cfg(test)]
 mod connect_failure_tests {
+    use std::error::Error;
+    use std::io::{Error as IoError, ErrorKind};
+
     use super::*;
 
     #[test]
@@ -177,6 +158,10 @@ mod connect_failure_tests {
     #[test]
     fn root_setup_preserves_permission_and_transport_failures() {
         for (error, class) in [
+            (
+                smb_domain::Error::UnexpectedMessageStatus(0xc000_0061),
+                FailureClass::PermissionDenied,
+            ),
             (
                 smb_domain::Error::UnexpectedMessageStatus(0xc000_0022),
                 FailureClass::PermissionDenied,
