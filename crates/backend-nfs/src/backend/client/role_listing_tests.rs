@@ -687,9 +687,8 @@ fn wrapped(recovery: nfs_rs::RecoveryAction, source: NfsError) -> NfsError {
     )))
 }
 
-/// Every READDIRPLUS failure the listing tells apart, with what reading anew could do and the
-/// class it gets.
-fn read_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
+/// Raw server statuses from READDIRPLUS.
+fn server_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
     vec![
         (
             NfsError::Nfs3(V3::NFS3ERR_STALE),
@@ -736,27 +735,26 @@ fn read_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
             NfsRestart::Never,
             FailureClass::PermissionDenied,
         ),
+    ]
+}
+
+/// I/O failures and errors carrying the SDK's recovery guidance.
+fn read_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
+    let retry_io =
+        |kind: io::ErrorKind| wrapped(nfs_rs::RecoveryAction::Retry, NfsError::Io(kind.into()));
+    vec![
         (
-            wrapped(
-                nfs_rs::RecoveryAction::Retry,
-                NfsError::Io(io::ErrorKind::PermissionDenied.into()),
-            ),
+            retry_io(io::ErrorKind::PermissionDenied),
             NfsRestart::Never,
             FailureClass::PermissionDenied,
         ),
         (
-            wrapped(
-                nfs_rs::RecoveryAction::Retry,
-                NfsError::Io(io::ErrorKind::HostUnreachable.into()),
-            ),
+            retry_io(io::ErrorKind::HostUnreachable),
             NfsRestart::Never,
             FailureClass::Connectivity,
         ),
         (
-            wrapped(
-                nfs_rs::RecoveryAction::Retry,
-                NfsError::Io(io::ErrorKind::WouldBlock.into()),
-            ),
+            retry_io(io::ErrorKind::WouldBlock),
             NfsRestart::Resend,
             FailureClass::Protocol,
         ),
@@ -830,12 +828,13 @@ fn cookie_failure_cases() -> Vec<(NfsError, NfsRestart, FailureClass)> {
     ]
 }
 
-/// Check restart decisions and error classes together. Retry permits a resend for WouldBlock.
+/// Check restart decisions and error classes together. `Retry` permits a resend for `WouldBlock`.
 /// Explicit disconnects, timeouts, socket routing failures and permission denials surface directly.
 #[test]
 fn a_read_failure_says_what_reading_anew_could_do() {
     for (error, restart, class) in read_failure_cases()
         .into_iter()
+        .chain(server_failure_cases())
         .chain(cookie_failure_cases())
     {
         let context = format!("{error:?}");
