@@ -207,11 +207,19 @@ struct Window {
 }
 
 impl Window {
-    fn report_attempt(&self, attempt: u64, started: Option<&RecoveryCounters>) -> bool {
+    fn report_attempt(
+        &self,
+        attempt: u64,
+        started: Option<&RecoveryCounters>,
+        cancel: &CancellationToken,
+    ) -> bool {
         // Check under the watch lock: the drain can fail the window before
         // the probe starts, or while it is waiting to reconnect.
         self.state.send_if_modified(|state| {
-            if matches!(state, TraversalRecoveryState::Failed { .. }) {
+            if matches!(state, TraversalRecoveryState::Failed { .. })
+                || cancel.is_cancelled()
+                || self.budget.is_exhausted()
+            {
                 return false;
             }
             if let Some(counters) = started {
@@ -287,8 +295,11 @@ impl Recovery {
             if self.request.cancel.is_cancelled() {
                 break Ok(TraversalOutcome::Cancelled);
             }
-            // The old producer may have observed a permanent refusal after
-            // the first fault started the background probe.
+            // A settled window owns its result, even when a late read
+            // completes while the producer is draining.
+            if self.expired() {
+                break self.exhausted();
+            }
             if let Some(refusal) = failure::scan_refusal(&ready.signal, None) {
                 break Err(refusal);
             }
@@ -362,6 +373,7 @@ impl Recovery {
                 failure: self.failure.clone(),
                 terminal: OnceLock::new(),
             });
+            signal.bind_budget(&window.budget);
             self.probe = Some(
                 ProbeContext {
                     window,

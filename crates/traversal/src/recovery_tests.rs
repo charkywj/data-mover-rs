@@ -841,6 +841,25 @@ async fn probe_notifies_before_drain_and_exhaustion_does_not_publish_twice() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_attempt_cannot_start_while_terminal_publication_is_pending() {
+    for cancelled in [true, false] {
+        let (mut recovery, _output, signal) = waiting_recovery();
+        if !cancelled {
+            recovery.policy.recovery_window = Duration::ZERO;
+        }
+        let updates = recovery.state.subscribe();
+        recovery.start_window(&signal);
+        if cancelled {
+            recovery.request.cancel.cancel();
+        }
+        let window = &recovery.probe.as_ref().unwrap().window;
+        assert!(!window.report_attempt(1, Some(&recovery.counters), &recovery.request.cancel));
+        assert_eq!(recovery.counters.snapshot().reconnect_attempts, 0);
+        assert!(!updates.has_changed().unwrap());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
     let (mut recovery, _output, signal) = waiting_recovery();
     recovery.policy.recovery_window = Duration::ZERO;
@@ -855,7 +874,7 @@ async fn expired_window_stays_failed_if_the_probe_starts_after_the_drain() {
         TraversalRecoveryState::Failed { .. }
     ));
     let window = &recovery.probe.as_ref().unwrap().window;
-    assert!(!window.report_attempt(1, Some(&recovery.counters)));
+    assert!(!window.report_attempt(1, Some(&recovery.counters), &recovery.request.cancel));
     assert_eq!(recovery.counters.snapshot().reconnect_attempts, 0);
     assert!(recovery.reconnect_source().await.is_none());
     assert!(!updates.has_changed().unwrap());

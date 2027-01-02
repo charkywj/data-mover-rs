@@ -1,10 +1,8 @@
 //! The same typed reconnect errors end ordinary and consumer-completed recovery.
-use crate::model::{
-    BackendSessionFailure, EntryOperationFailure, FailureClass, Operation, Transience,
-};
+use crate::model::{BackendSessionFailure, FailureClass, Operation, Transience};
 use crate::storage::{BackendConnectError, StorageRoleFailure};
-use crate::traversal::scan::retryable_probe;
-use crate::traversal::{ScanSetupError, TraversalTerminalFailure};
+use crate::traversal::scan::{non_retryable_probe_failure, retryable_probe};
+use crate::traversal::{ScanFailureSignal, ScanSetupError, TraversalTerminalFailure};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{reason}")]
@@ -66,12 +64,8 @@ pub(super) fn setup_failure(error: ScanSetupError) -> TraversalTerminalFailure {
     )
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("entry verification failed during traversal recovery")]
-struct ProbeEntry(#[source] EntryOperationFailure);
-
 pub(super) fn scan_refusal(
-    signal: &crate::traversal::ScanFailureSignal,
+    signal: &ScanFailureSignal,
     source: Option<StorageRoleFailure>,
 ) -> Option<TraversalTerminalFailure> {
     signal
@@ -79,20 +73,6 @@ pub(super) fn scan_refusal(
         .and_then(non_retryable_probe_failure)
         .or_else(|| source.and_then(non_retryable_probe_failure))
         .map(TraversalTerminalFailure::Session)
-}
-
-fn non_retryable_probe_failure(reason: StorageRoleFailure) -> Option<BackendSessionFailure> {
-    let failure = match reason {
-        StorageRoleFailure::Session(error) => error,
-        StorageRoleFailure::Entry(error) => BackendSessionFailure::new(
-            error.operation(),
-            error.class(),
-            error.transience(),
-            ProbeEntry(error),
-        )
-        .unwrap_or_else(|_| unreachable!("static recovery diagnostic")),
-    };
-    (!retryable_probe(failure.class(), failure.transience())).then_some(failure)
 }
 
 #[cfg(test)]
@@ -108,6 +88,6 @@ mod tests {
         let failure = setup_failure(ScanSetupError::Capability(missing));
         assert!(matches!(failure, TraversalTerminalFailure::Session(e)
             if e.class() == FailureClass::Unsupported
-            && e.source().is_some_and(|s| s.is::<ScanSetupError>())));
+            && e.source().is_some_and(<dyn Error>::is::<ScanSetupError>)));
     }
 }

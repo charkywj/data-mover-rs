@@ -29,12 +29,12 @@ use crate::{
         MetadataMutation, Namespace, NamespaceCapabilities, SourceDescriptor, Storage,
         StorageBuildError, StorageBuilder, StorageRoleFailure, UnsupportedReason,
     },
-    traversal::{ObservationFailure, StorageTraversalSource},
+    traversal::{ObservationFailure, StorageTraversalSource, TraversalTerminalFailure},
 };
 
 mod budget;
 mod probe;
-pub(super) use budget::RecoveryBudget;
+pub(super) use budget::{RecoveryBudget, non_retryable_probe_failure};
 
 /// The evidence that stopped remote scanning; a timeout does not prove disconnection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,6 +160,7 @@ struct MixedFailure {
 // one page. Retain at most one cause per priority, in either arrival order.
 #[derive(Default)]
 struct MixedFailures {
+    active: OnceLock<RecoveryBudget>,
     refusal: OnceLock<MixedFailure>,
     retryable: OnceLock<MixedFailure>,
 }
@@ -175,6 +176,16 @@ impl MixedFailures {
             self.retryable.get_or_init(make);
         } else {
             self.refusal.get_or_init(make);
+            self.notify_budget();
+        }
+    }
+
+    fn notify_budget(&self) {
+        if let Some(budget) = self.active.get()
+            && let Some(refusal) = self.refusal.get()
+            && let Some(cause) = non_retryable_probe_failure(refusal.reason.clone())
+        {
+            budget.refuse(TraversalTerminalFailure::Session(cause));
         }
     }
 
@@ -374,6 +385,13 @@ impl ScanFailureSignal {
         self.successful_listing.get_or_init(Instant::now);
         self.record_success(read, path, page.is_none());
         Ok(page)
+    }
+
+    // A second in-flight read can refuse replay after the first fault
+    // started a probe. Register before rechecking so neither order loses it.
+    pub(super) fn bind_budget(&self, budget: &RecoveryBudget) {
+        let _ = self.mixed.active.set(budget.clone());
+        self.mixed.notify_budget();
     }
 
     pub(super) fn mixed_refusal(&self) -> Option<StorageRoleFailure> {

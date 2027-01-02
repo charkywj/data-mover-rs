@@ -528,3 +528,42 @@ async fn vanished_after_a_current_identity_conflict_allows_replay() {
     );
     assert!(signal.failure().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_late_mixed_denial_stops_an_active_probe_before_completion() {
+    use crate::model::{MetadataObservation, MetadataObservationParts};
+    let signal = ScanFailureSignal::new(BackendKind::Cifs, None);
+    let budget = RecoveryBudget::new(Instant::now() + Duration::from_secs(3), None);
+    let read = ScanRead::Metadata(ObservationPlan::default());
+    let path = StoragePath::new("file").unwrap();
+    let observe = |denied| {
+        let mut parts = MetadataObservationParts {
+            tags: MetadataObservation::Failed {
+                class: FailureClass::Connectivity,
+                transience: Transience::Transient,
+            },
+            ..Default::default()
+        };
+        if denied {
+            parts.acl = MetadataObservation::Failed {
+                class: FailureClass::PermissionDenied,
+                transience: Transience::Permanent,
+            };
+        }
+        assert!(
+            signal
+                .checked_metadata(&read, &path, parts.build().unwrap(), None)
+                .is_err()
+        );
+    };
+    observe(false);
+    signal.bind_budget(&budget);
+    assert!(!budget.is_exhausted());
+    observe(true);
+    assert!(budget.is_exhausted());
+    assert!(!budget.try_complete());
+    assert!(
+        matches!(budget.refusal(), Some(crate::traversal::TraversalTerminalFailure::Session(e))
+        if e.class() == FailureClass::PermissionDenied)
+    );
+}
