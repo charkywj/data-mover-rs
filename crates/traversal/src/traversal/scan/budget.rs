@@ -6,9 +6,6 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
-use super::retryable_probe;
-use crate::model::{BackendSessionFailure, EntryOperationFailure};
-use crate::storage::StorageRoleFailure;
 use crate::traversal::TraversalTerminalFailure;
 
 #[derive(Clone)]
@@ -105,24 +102,4 @@ impl RecoveryBudget {
             }
         }
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("entry verification failed during traversal recovery")]
-struct ProbeEntry(#[source] EntryOperationFailure);
-
-pub(in crate::traversal) fn non_retryable_probe_failure(
-    reason: StorageRoleFailure,
-) -> Option<BackendSessionFailure> {
-    let failure = match reason {
-        StorageRoleFailure::Session(error) => error,
-        StorageRoleFailure::Entry(error) => BackendSessionFailure::new(
-            error.operation(),
-            error.class(),
-            error.transience(),
-            ProbeEntry(error),
-        )
-        .unwrap_or_else(|_| unreachable!("static recovery diagnostic")),
-    };
-    (!retryable_probe(failure.class(), failure.transience())).then_some(failure)
 }

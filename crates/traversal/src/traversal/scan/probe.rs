@@ -5,10 +5,12 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::{GuardedMetadata, GuardedNamespace, RecoveryTarget, ScanFailureSignal, ScanRead};
+use super::{
+    GuardedMetadata, GuardedNamespace, RecoveryTarget, ScanFailureSignal, ScanRead, retryable_probe,
+};
 use crate::model::{
-    FailureClass, MetadataCapabilities, MetadataFamily, ObservationMode, ObservationPlan,
-    ObservationSupport, SourceVersion,
+    BackendSessionFailure, EntryOperationFailure, FailureClass, MetadataCapabilities,
+    MetadataFamily, ObservationMode, ObservationPlan, ObservationSupport, SourceVersion,
 };
 use crate::storage::{
     ListRequest, ListingStream, Metadata, Namespace, Storage, StorageRoleFailure,
@@ -199,4 +201,24 @@ impl RecoveryTarget {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("entry verification failed during traversal recovery")]
+struct ProbeEntry(#[source] EntryOperationFailure);
+
+pub(in crate::traversal) fn non_retryable_probe_failure(
+    reason: StorageRoleFailure,
+) -> Option<BackendSessionFailure> {
+    let failure = match reason {
+        StorageRoleFailure::Session(error) => error,
+        StorageRoleFailure::Entry(error) => BackendSessionFailure::new(
+            error.operation(),
+            error.class(),
+            error.transience(),
+            ProbeEntry(error),
+        )
+        .unwrap_or_else(|_| unreachable!("static recovery diagnostic")),
+    };
+    (!retryable_probe(failure.class(), failure.transience())).then_some(failure)
 }

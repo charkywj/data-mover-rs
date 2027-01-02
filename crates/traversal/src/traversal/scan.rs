@@ -34,7 +34,8 @@ use crate::{
 
 mod budget;
 mod probe;
-pub(super) use budget::{RecoveryBudget, non_retryable_probe_failure};
+pub(super) use budget::RecoveryBudget;
+pub(super) use probe::non_retryable_probe_failure;
 
 /// The evidence that stopped remote scanning; a timeout does not prove disconnection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
