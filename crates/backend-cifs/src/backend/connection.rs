@@ -2,7 +2,7 @@
 
 use std::num::NonZeroUsize;
 
-use crate::model::{BackendIdentity, BackendKind};
+use crate::model::{BackendIdentity, BackendKind, BackendSessionFailure, Operation};
 use crate::storage::{
     BackendConnectError, CifsBackendConfig, CifsGuestPolicy, CifsSigningPolicy, Storage, endpoint,
 };
@@ -38,10 +38,26 @@ pub async fn connect_backend(config: CifsBackendConfig) -> Result<Storage, Backe
             smb_domain::Credentials::ntlm(username, config.password),
         )
         .await
-        .map_err(|error| BackendConnectError::new(BackendKind::Cifs, error))?;
+        .map_err(share_connect_error)?;
     create_cifs_role_storage(share, config.root, config.ensure_dir, identity)
         .await
         .map_err(|error| BackendConnectError::new(BackendKind::Cifs, error))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("CIFS share connection failed")]
+struct ShareConnectError(#[source] smb_domain::Error);
+
+fn share_connect_error(error: smb_domain::Error) -> BackendConnectError {
+    let (class, transience) = super::source::smb_error_class(&error, Operation::Connect);
+    let failure = BackendSessionFailure::new(
+        Operation::Connect,
+        class,
+        transience,
+        ShareConnectError(error),
+    )
+    .unwrap_or_else(|_| unreachable!("static CIFS connection diagnostic"));
+    BackendConnectError::from_roles(BackendKind::Cifs, &failure)
 }
 
 /// Builds the architecture-ready CIFS role handle from a connected smb-rs share.
@@ -77,4 +93,35 @@ async fn create_cifs_role_storage(
         NonZeroUsize::new(concurrency.write()).ok_or("invalid CIFS write depth")?,
         use_file_ids,
     )
+}
+
+#[cfg(test)]
+mod connect_failure_tests {
+    use std::error::Error;
+    use std::io::{Error as IoError, ErrorKind};
+
+    use super::*;
+    use crate::model::{FailureClass, Transience};
+
+    #[test]
+    fn share_setup_preserves_transport_and_authentication_causes() {
+        for (error, class, transience) in [
+            (
+                smb_domain::Error::IoError(IoError::from(ErrorKind::ConnectionReset)),
+                FailureClass::Connectivity,
+                Transience::Transient,
+            ),
+            (
+                smb_domain::Error::UnexpectedMessageStatus(0xc000_006d),
+                FailureClass::Authentication,
+                Transience::Permanent,
+            ),
+        ] {
+            let failure = share_connect_error(error);
+            assert!(matches!(failure.session_failure(), Some(e)
+                if e.operation() == Operation::Connect && e.class() == class
+                && e.transience() == transience
+                && e.source().is_some_and(|s| s.is::<smb_domain::Error>())));
+        }
+    }
 }
