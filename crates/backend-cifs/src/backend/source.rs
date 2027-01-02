@@ -302,7 +302,7 @@ pub(super) fn classify(
     classified_failure(path, operation, class, transience, diagnostic)
 }
 
-fn is_scan_read(operation: Operation) -> bool {
+fn is_traverse_observe_or_read(operation: Operation) -> bool {
     matches!(
         operation,
         Operation::Traverse | Operation::Observe | Operation::Read
@@ -313,7 +313,7 @@ fn is_scan_read(operation: Operation) -> bool {
 // this fallback to reads and connection setup with a known outcome.
 fn socket_failure(error: &SmbError, operation: Operation) -> Option<(FailureClass, Transience)> {
     let known_connect = operation == Operation::Connect && !error.outcome_unknown();
-    if !known_connect && !is_scan_read(operation) {
+    if !known_connect && !is_traverse_observe_or_read(operation) {
         return None;
     }
     let io = match error {
@@ -382,7 +382,7 @@ pub(super) fn classified_failure(
 }
 
 fn network_class(error: &smb_domain::Error, operation: Operation) -> Option<FailureClass> {
-    if error.outcome_unknown() && !is_scan_read(operation) {
+    if error.outcome_unknown() && !is_traverse_observe_or_read(operation) {
         return None;
     }
     error.network_failure().map(network_failure_class)
