@@ -1,4 +1,3 @@
-use std::fmt;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -273,31 +272,14 @@ impl CifsNamespaceProtocol for SmbDomainProtocol {
 }
 
 /// Error surfaced by [`ensure_root`] at connect time.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum CifsRootError {
-    /// A component of the configured root exists but is not a directory.
+    #[error("CIFS root component '{0}' exists but is not a directory")]
     NotADirectory(String),
-    Protocol(smb_domain::Error),
-}
-
-impl fmt::Display for CifsRootError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotADirectory(component) => write!(
-                formatter,
-                "CIFS root component '{component}' exists but is not a directory"
-            ),
-            Self::Protocol(error) => write!(formatter, "CIFS root check failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for CifsRootError {}
-
-impl From<smb_domain::Error> for CifsRootError {
-    fn from(error: smb_domain::Error) -> Self {
-        Self::Protocol(error)
-    }
+    #[error("CIFS root check failed: {0}")]
+    Inspect(#[source] smb_domain::Error),
+    #[error("CIFS root creation failed: {0}")]
+    Create(#[source] smb_domain::Error),
 }
 
 /// Minimal namespace verbs [`ensure_root`] needs, so the walk is unit-testable without a share.
@@ -355,7 +337,7 @@ pub fn root_prefixes(root: &str) -> Vec<String> {
 ///
 /// # Errors
 /// Returns [`CifsRootError::NotADirectory`] when a component exists as a file or pipe and
-/// [`CifsRootError::Protocol`] for any other server failure.
+/// distinguishes failed read-only checks from failed directory creation.
 pub async fn ensure_root(
     protocol: &(impl RootProtocol + ?Sized),
     root: &str,
@@ -364,13 +346,17 @@ pub async fn ensure_root(
     let Some(full) = prefixes.last() else {
         return Ok(());
     };
-    match protocol.kind(full).await? {
+    match protocol.kind(full).await.map_err(CifsRootError::Inspect)? {
         Some(EntryKind::Directory) => return Ok(()),
         Some(_) => return Err(CifsRootError::NotADirectory(full.clone())),
         None => {}
     }
     for prefix in &prefixes {
-        match protocol.kind(prefix).await? {
+        match protocol
+            .kind(prefix)
+            .await
+            .map_err(CifsRootError::Inspect)?
+        {
             Some(EntryKind::Directory) => continue,
             Some(_) => return Err(CifsRootError::NotADirectory(prefix.clone())),
             None => {}
@@ -378,11 +364,15 @@ pub async fn ensure_root(
         match protocol.create_directory(prefix).await {
             Ok(()) => {}
             // Lost a race with another creator: accept it if it is a directory.
-            Err(error) if is_collision(&error) => match protocol.kind(prefix).await? {
+            Err(error) if is_collision(&error) => match protocol
+                .kind(prefix)
+                .await
+                .map_err(CifsRootError::Inspect)?
+            {
                 Some(EntryKind::Directory) => {}
                 _ => return Err(CifsRootError::NotADirectory(prefix.clone())),
             },
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(CifsRootError::Create(error)),
         }
     }
     Ok(())

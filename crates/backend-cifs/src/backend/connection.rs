@@ -41,7 +41,7 @@ pub async fn connect_backend(config: CifsBackendConfig) -> Result<Storage, Backe
             smb_domain::Credentials::ntlm(username, config.password),
         )
         .await
-        .map_err(share_connect_error)?;
+        .map_err(read_only_connect_error)?;
     if config.ensure_dir
         && let Some(root) = config.root.as_deref()
     {
@@ -58,9 +58,9 @@ pub async fn connect_backend(config: CifsBackendConfig) -> Result<Storage, Backe
 #[error("CIFS connection failed")]
 struct SmbConnectError<E>(#[source] E);
 
-// connect_share can lose its reply after sending a handshake. No
-// namespace mutation has been issued yet, so a fresh session is safe.
-fn share_connect_error(error: smb_domain::Error) -> BackendConnectError {
+// A handshake or read-only root check can lose its reply without
+// leaving a namespace mutation in doubt. A fresh session is safe.
+fn read_only_connect_error(error: smb_domain::Error) -> BackendConnectError {
     if let smb_domain::Error::NetworkOutcomeUnknown(cause) = &error {
         return connection_failure(
             super::source::network_failure_class(*cause),
@@ -93,7 +93,8 @@ fn connection_failure(
 
 fn root_connect_error(error: CifsRootError) -> BackendConnectError {
     match error {
-        CifsRootError::Protocol(cause) => smb_connect_error(cause),
+        CifsRootError::Inspect(cause) => read_only_connect_error(cause),
+        CifsRootError::Create(cause) => smb_connect_error(cause),
         CifsRootError::NotADirectory(_) => {
             connection_failure(FailureClass::Conflict, Transience::Permanent, error)
         }
@@ -133,7 +134,7 @@ mod connect_failure_tests {
     #[test]
     fn account_refusals_not_enumerated_by_the_sdk_preserve_their_status() {
         for status in [0xc000_0071, 0xc000_0072, 0xc000_0193, 0xc000_0224] {
-            let error = share_connect_error(smb_domain::Error::UnexpectedMessageStatus(status));
+            let error = read_only_connect_error(smb_domain::Error::UnexpectedMessageStatus(status));
             assert!(matches!(error.session_failure(), Some(e)
                 if e.class() == FailureClass::Authentication && e.transience() == Transience::Permanent
                 && matches!(e.source().and_then(<dyn Error>::downcast_ref::<smb_domain::Error>),
@@ -150,11 +151,11 @@ mod connect_failure_tests {
             ErrorKind::AddrNotAvailable,
         ] {
             let error = smb_domain::Error::TransportError(IoError::from(kind).into());
-            let error = share_connect_error(error);
+            let error = read_only_connect_error(error);
             assert!(matches!(error.session_failure(), Some(e)
                 if e.class() == FailureClass::Connectivity && e.transience() == Transience::Transient));
         }
-        let error = share_connect_error(smb_domain::Error::IoError(IoError::from(
+        let error = read_only_connect_error(smb_domain::Error::IoError(IoError::from(
             ErrorKind::InvalidData,
         )));
         assert!(matches!(error.session_failure(), Some(e) if e.class() == FailureClass::Protocol));
@@ -186,7 +187,7 @@ mod connect_failure_tests {
                 FailureClass::Connectivity,
             ),
         ] {
-            let error = root_connect_error(CifsRootError::Protocol(error));
+            let error = root_connect_error(CifsRootError::Inspect(error));
             assert!(matches!(error.session_failure(), Some(e)
                 if e.operation() == Operation::Connect && e.class() == class
                 && e.source().is_some_and(<dyn Error>::is::<smb_domain::Error>)));
@@ -199,18 +200,24 @@ mod connect_failure_tests {
             (NetworkFailure::ConnectionLost, FailureClass::Connectivity),
             (NetworkFailure::TimedOut, FailureClass::Timeout),
         ] {
-            let handshake = share_connect_error(smb_domain::Error::NetworkOutcomeUnknown(cause));
+            let handshake =
+                read_only_connect_error(smb_domain::Error::NetworkOutcomeUnknown(cause));
             assert!(matches!(handshake.session_failure(), Some(e)
                 if e.class() == class && e.transience() == Transience::Transient
                 && matches!(e.source().and_then(<dyn Error>::downcast_ref::<smb_domain::Error>),
                     Some(smb_domain::Error::NetworkOutcomeUnknown(kind)) if *kind == cause)));
-            let root = root_connect_error(CifsRootError::Protocol(
+            let check = root_connect_error(CifsRootError::Inspect(
+                smb_domain::Error::NetworkOutcomeUnknown(cause),
+            ));
+            assert!(matches!(check.session_failure(), Some(e)
+                if e.class() == class && e.transience() == Transience::Transient));
+            let root = root_connect_error(CifsRootError::Create(
                 smb_domain::Error::NetworkOutcomeUnknown(cause),
             ));
             assert!(matches!(root.session_failure(), Some(e)
                 if e.class() == FailureClass::Protocol && e.transience() == Transience::Unknown));
         }
-        let opaque = share_connect_error(smb_domain::Error::OutcomeUnknown);
+        let opaque = read_only_connect_error(smb_domain::Error::OutcomeUnknown);
         assert!(matches!(opaque.session_failure(), Some(e)
             if e.class() == FailureClass::Protocol && e.transience() == Transience::Unknown));
     }
@@ -229,7 +236,7 @@ mod connect_failure_tests {
                 Transience::Permanent,
             ),
         ] {
-            let failure = share_connect_error(error);
+            let failure = read_only_connect_error(error);
             assert!(matches!(failure.session_failure(), Some(e)
                 if e.operation() == Operation::Connect && e.class() == class
                 && e.transience() == transience
