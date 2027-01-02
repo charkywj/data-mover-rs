@@ -402,7 +402,9 @@ async fn newer_lease_first_page_registers_failures_before_post_stat() {
         let (new, _) = fixture(vec![Ok(raw)], Some(1));
         let (mut listing, _, _) = setup(&initial, new);
         let previous = listing.connection.lease();
-        let fault = listing.retryable(&previous, network_failure()).unwrap();
+        let fault = listing
+            .network_failure(&previous, network_failure())
+            .unwrap();
         let retry = listing.connection.retry(&previous, fault).await.unwrap();
         listing.connection.verified(&retry).unwrap();
         let mut registered = None;

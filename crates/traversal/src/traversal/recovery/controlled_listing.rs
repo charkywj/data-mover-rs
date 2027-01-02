@@ -100,7 +100,7 @@ impl ControlledListing {
         let (attempt, page) = match result {
             Ok(read) => read,
             Err(error) => {
-                let failure = self.retryable(&lease, error)?;
+                let failure = self.network_failure(&lease, error)?;
                 let Some(expected) = self.origin.identity.filter(|_| !self.prefix.unverifiable)
                 else {
                     return Err(self.connection.reject(&lease, failure, None));
@@ -186,7 +186,7 @@ impl ControlledListing {
                     self.connection.verified(&retry)?;
                     return Ok(recovered);
                 }
-                Err(error) => match self.retryable(&retry.lease, error) {
+                Err(error) => match self.network_failure(&retry.lease, error) {
                     Ok(failure) => {
                         retry = tokio::select! {
                             biased;
@@ -347,7 +347,7 @@ impl ControlledListing {
                 && let Some(error) = network
             {
                 let fault =
-                    self.retryable(&attempt.lease, StorageRoleFailure::Entry(error.clone()))?;
+                    self.network_failure(&attempt.lease, StorageRoleFailure::Entry(error.clone()))?;
                 self.connection
                     .reject(&attempt.lease, fault, Some(cause.clone()));
             }
@@ -361,12 +361,12 @@ impl ControlledListing {
         Ok(result)
     }
 
-    fn retryable(
+    fn network_failure(
         &self,
         lease: &Lease,
         error: StorageRoleFailure,
     ) -> Result<RemoteScanFailure, StorageRoleFailure> {
-        retryable(
+        classify_network_failure(
             error,
             lease.storage.kind(),
             Operation::Traverse,
@@ -434,7 +434,7 @@ async fn timed_read<T: Send + 'static>(
     })
 }
 
-fn retryable(
+fn classify_network_failure(
     error: StorageRoleFailure,
     backend: BackendKind,
     operation: Operation,
