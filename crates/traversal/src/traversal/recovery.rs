@@ -1,11 +1,12 @@
 //! Reconnect remote traversals within a caller-selected window and resume safe positions.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::channel;
 use super::configuration::MetadataAdmission;
@@ -181,9 +182,8 @@ pub fn recoverable_traversal(
         producer,
         state,
         failure,
-        window: None,
+        probe: None,
         checkpoint: None,
-        recoveries: 0,
         attempt: 1,
     };
     tokio::spawn(runner.run(source, signal));
@@ -200,7 +200,34 @@ struct Ready {
 struct Window {
     first: RemoteScanFailure,
     budget: RecoveryBudget,
-    probe: Probe,
+    state: watch::Sender<TraversalRecoveryState>,
+    failure: ScanFailureSignal,
+    terminal: OnceLock<Outcome>,
+}
+
+impl Window {
+    // Either the probe or the draining attempt can reach the deadline first.
+    // Publish from the winner even if the consumer is blocking the other task.
+    fn exhaust(&self, cancel: &CancellationToken) -> Outcome {
+        self.terminal
+            .get_or_init(|| {
+                self.budget.exhaust();
+                if cancel.is_cancelled() {
+                    return Ok(TraversalOutcome::Cancelled);
+                }
+                if let Some(error) = self.budget.refusal() {
+                    return Err(TraversalTerminalFailure::Configuration(error));
+                }
+                self.failure.publish_failure(self.first.clone());
+                self.state.send_replace(TraversalRecoveryState::Failed {
+                    failure: self.first.clone(),
+                });
+                Err(TraversalTerminalFailure::Session(final_failure(
+                    &self.first,
+                )))
+            })
+            .clone()
+    }
 }
 
 struct Recovery {
@@ -211,9 +238,8 @@ struct Recovery {
     producer: TraversalProducer,
     state: watch::Sender<TraversalRecoveryState>,
     failure: ScanFailureSignal,
-    window: Option<Window>,
+    probe: Option<Probe>,
     checkpoint: Option<Checkpoint>,
-    recoveries: u64,
     attempt: u64,
 }
 
@@ -298,47 +324,36 @@ impl Recovery {
         request
     }
 
-    fn recovered(&mut self) {
-        if let Some(window) = self.window.take() {
-            window.budget.complete();
-        }
-        self.recoveries = self.recoveries.saturating_add(1);
-        self.state.send_replace(TraversalRecoveryState::Running {
-            recoveries: self.recoveries,
-        });
-    }
-
     fn start_window(&mut self, signal: &ScanFailureSignal) {
-        if self.window.is_none()
+        if self.probe.is_none()
             && let Some(first) = signal.failure()
         {
             self.counters.fault();
             let started = signal.failure_detected_at().unwrap_or_else(Instant::now);
-            let budget = RecoveryBudget::new(started + self.policy.recovery_window);
-            let probe = ProbeContext {
-                counters: self.counters.clone(),
-                first: first.clone(),
-                target: signal.failure_target(),
-                budget: budget.clone(),
-                operation_timeout: self.policy.operation_timeout,
-                reconnect: self.reconnect.clone(),
-                request: self.request.clone(),
+            let window = Arc::new(Window {
+                first,
+                budget: RecoveryBudget::new(started + self.policy.recovery_window),
                 state: self.state.clone(),
                 failure: self.failure.clone(),
-                recoveries: self.recoveries.saturating_add(1),
-            }
-            .spawn();
-            self.window = Some(Window {
-                first,
-                budget,
-                probe,
+                terminal: OnceLock::new(),
             });
+            self.probe = Some(
+                ProbeContext {
+                    window,
+                    counters: self.counters.clone(),
+                    target: signal.failure_target(),
+                    operation_timeout: self.policy.operation_timeout,
+                    reconnect: self.reconnect.clone(),
+                    request: self.request.clone(),
+                }
+                .spawn(),
+            );
         }
     }
 
     fn retryable(&mut self, outcome: &Outcome, signal: &ScanFailureSignal) -> bool {
         self.start_window(signal);
-        if self.window.is_none() {
+        if self.probe.is_none() {
             return false;
         }
         matches!(outcome, Err(TraversalTerminalFailure::Session(failure))
@@ -350,32 +365,23 @@ impl Recovery {
     }
 
     fn exhausted(&self) -> Outcome {
-        let Some(window) = &self.window else {
+        let Some(probe) = &self.probe else {
             return Err(TraversalTerminalFailure::Internal);
         };
-        if let Some(error) = window.budget.refusal() {
-            return Err(TraversalTerminalFailure::Configuration(error));
-        }
-        self.failure.publish_failure(window.first.clone());
-        self.state.send_replace(TraversalRecoveryState::Failed {
-            failure: window.first.clone(),
-        });
-        Err(TraversalTerminalFailure::Session(final_failure(
-            &window.first,
-        )))
+        probe.window.exhaust(&self.request.cancel)
     }
 
     async fn reconnect_source(&mut self) -> Option<Ready> {
         let result = {
-            let window = self.window.as_mut()?;
+            let probe = self.probe.as_mut()?;
             tokio::select! {
                 biased;
                 () = self.request.cancel.cancelled() => return None,
-                result = &mut window.probe.result => result.ok().flatten(),
+                result = &mut probe.result => result.ok().flatten(),
             }
         };
         if result.is_some() {
-            self.recovered();
+            self.probe = None;
         }
         result
     }

@@ -94,8 +94,7 @@ impl Recovery {
     }
 
     fn unsafe_history(&mut self) -> Outcome {
-        if let Some(window) = &mut self.window {
-            window.budget.exhaust();
+        if self.probe.is_some() {
             self.exhausted()
         } else {
             Err(TraversalTerminalFailure::Internal)
@@ -105,9 +104,9 @@ impl Recovery {
     fn expired(&self) -> bool {
         !self.request.cancel.is_cancelled()
             && self
-                .window
+                .probe
                 .as_ref()
-                .is_some_and(|window| window.budget.is_exhausted())
+                .is_some_and(|probe| probe.window.budget.is_exhausted())
     }
 
     async fn next_item(

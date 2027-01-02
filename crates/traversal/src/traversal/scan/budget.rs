@@ -32,9 +32,15 @@ impl RecoveryBudget {
         }))
     }
 
-    pub(in crate::traversal) fn complete(&self) {
-        *self.0.state.lock() = State::Completed;
+    pub(in crate::traversal) fn try_complete(&self) -> bool {
+        let mut state = self.0.state.lock();
+        if !matches!(*state, State::Active(deadline) if Instant::now() < deadline) {
+            return false;
+        }
+        *state = State::Completed;
+        drop(state);
         self.0.changed.notify_waiters();
+        true
     }
 
     // A probe runs concurrently with the old attempt draining its output.

@@ -600,9 +600,8 @@ pub(super) fn waiting_recovery() -> (Recovery, channel::ItemReceiver, ScanFailur
             },
             state,
             failure: signal.clone(),
-            window: None,
+            probe: None,
             checkpoint: None,
-            recoveries: 0,
         },
         output,
         signal,
@@ -645,7 +644,7 @@ async fn healthy_replay_consumer_wait_does_not_exhaust_failure_budget() {
     output.recv().await.unwrap();
     let (recovery, result) = waiting.await.unwrap();
     assert!(result.is_ok());
-    assert!(recovery.window.is_none());
+    assert!(recovery.probe.is_none());
 }
 
 #[tokio::test]
@@ -788,7 +787,15 @@ async fn a_fault_during_consumer_wait_starts_its_deadline_at_detection() {
         .unwrap()
         .unwrap();
     assert!(result.is_err());
-    assert!(recovery.window.as_ref().unwrap().budget.is_exhausted());
+    assert!(
+        recovery
+            .probe
+            .as_ref()
+            .unwrap()
+            .window
+            .budget
+            .is_exhausted()
+    );
 }
 
 #[tokio::test]
@@ -810,5 +817,36 @@ async fn known_disconnect_deadline_is_not_paused_by_blocked_output() {
         "known disconnect exceeded its recovery window while output was blocked"
     );
     assert!(result.unwrap().is_err());
-    assert!(recovery.window.as_ref().unwrap().budget.is_exhausted());
+    assert!(
+        recovery
+            .probe
+            .as_ref()
+            .unwrap()
+            .window
+            .budget
+            .is_exhausted()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn probe_notifies_before_drain_and_exhaustion_does_not_publish_twice() {
+    let (mut recovery, _output, signal) = waiting_recovery();
+    recovery.failure = ScanFailureSignal::new(BackendKind::Cifs, None);
+    let mut updates = recovery.state.subscribe();
+    recovery.producer.send(permanent_item()).await.unwrap();
+    recovery.start_window(&signal);
+    timeout(
+        Duration::from_secs(1),
+        updates.wait_for(|state| matches!(state, TraversalRecoveryState::Failed { .. })),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(recovery.failure.failure().is_some());
+    assert!(recovery.reconnect_source().await.is_none());
+    assert!(matches!(
+        recovery.exhausted(),
+        Err(TraversalTerminalFailure::Session(_))
+    ));
+    assert!(!updates.has_changed().unwrap());
 }
