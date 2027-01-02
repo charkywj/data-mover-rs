@@ -13,7 +13,7 @@ use crate::model::{AclEncoding, AclMetadata, EntryKind, FailureClass, StoragePat
 use crate::storage::MetadataMutation;
 use crate::storage::backends::nfs::acl;
 use crate::storage::backends::nfs::metadata::{NfsMetadataInline, NfsMetadataProtocol};
-use crate::storage::backends::nfs::protocol::{classify_error, classify_mutation_error};
+use crate::storage::backends::nfs::protocol::classify_mutation_error;
 use crate::storage::backends::nfs::source::NfsProtocolFailure;
 
 impl NFSStorage {
@@ -165,7 +165,7 @@ impl NfsMetadataProtocol for NFSStorage {
                             .mount
                             .getattr(object.fh)
                             .await
-                            .map_err(classify_error)?;
+                            .map_err(super::classify_scan_read)?;
                         value.access = acl::posix_from_mode(attrs.file_mode);
                     }
                     return acl::encode_posix(&value).map_err(|_| NfsProtocolFailure::protocol());
@@ -175,7 +175,7 @@ impl NfsMetadataProtocol for NFSStorage {
                 {
                     self.invalidate_acl_lookup(native, generation).await?;
                 }
-                Err(error) => return Err(classify_error(error)),
+                Err(error) => return Err(super::classify_scan_read(error)),
             }
         }
         unreachable!("bounded ACL retry loop always returns")
@@ -228,7 +228,7 @@ impl NfsMetadataProtocol for NFSStorage {
                     self.invalidate_acl_lookup(native, generation).await?;
                 }
                 Err(error) => {
-                    return Err(classify_error(error));
+                    return Err(super::classify_scan_read(error));
                 }
             }
         }
@@ -245,7 +245,7 @@ impl NfsMetadataProtocol for NFSStorage {
             .mount
             .listxattr(object.fh)
             .await
-            .map_err(classify_error)?;
+            .map_err(super::classify_scan_read)?;
         let mut values = Vec::with_capacity(names.len());
         for name in names {
             let object = self.role_lookup_fh(native).await?;
@@ -253,7 +253,7 @@ impl NfsMetadataProtocol for NFSStorage {
                 .mount
                 .getxattr(object.fh, &name)
                 .await
-                .map_err(classify_error)?;
+                .map_err(super::classify_scan_read)?;
             values.push(
                 crate::model::ExtendedAttribute::new(name.into_bytes(), value.to_vec())
                     .map_err(|_| NfsProtocolFailure::protocol())?,

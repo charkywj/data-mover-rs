@@ -643,7 +643,10 @@ impl NfsNamespaceProtocol for NFSStorage {
         path: &crate::model::StoragePath,
     ) -> std::result::Result<Bytes, NfsProtocolFailure> {
         let object = self.role_lookup_fh(Path::new(path.as_str())).await?;
-        self.mount.readlink(object.fh).await.map_err(classify_error)
+        self.mount
+            .readlink(object.fh)
+            .await
+            .map_err(classify_scan_read)
     }
 
     /// Creates one level, with stale-parent recovery in `src/storage/backends/nfs/client/role_namespace.rs`.
@@ -1272,7 +1275,7 @@ impl NFSStorage {
             self.mount
                 .getattr(file_handle.clone())
                 .await
-                .map_err(crate::storage::backends::nfs::protocol::classify_error)?
+                .map_err(classify_scan_read)?
         };
         Ok((file_handle, attrs))
     }

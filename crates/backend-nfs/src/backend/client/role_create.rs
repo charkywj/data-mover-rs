@@ -31,7 +31,7 @@ use super::{
     invalidate_path_cache, is_retryable_with_invalidation, is_server_busy,
 };
 use crate::model::{FailureClass, StoragePath, Transience};
-use crate::storage::backends::nfs::protocol::{classify_error, classify_mutation_error};
+use crate::storage::backends::nfs::protocol::classify_mutation_error;
 use crate::storage::backends::nfs::source::NfsProtocolFailure;
 
 impl NFSStorage {
@@ -208,7 +208,7 @@ impl Levels for MountLevels<'_> {
                     .mount
                     .getattr(object.fh)
                     .await
-                    .map_err(classify_error)?
+                    .map_err(super::classify_scan_read)?
                     .type_
             }
         };
