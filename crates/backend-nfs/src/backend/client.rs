@@ -224,14 +224,9 @@ fn get_or_assign_server_id(nfs_url: &str) -> u64 {
 /// 单次重试不足以覆盖高并发场景，故允许最多 3 次重试。
 const MAX_STALE_RETRIES: u8 = 3;
 
-/// `检测"目标不存在"错误（NFS3ERR_NOENT` / `NFS4ERR_NOENT` / `MNT3ERR_NOENT` / Io `NotFound`）。
-///
-/// 用途：
-/// - `delete_file`：转换为 `FileNotFound`，由调用方决定是否按幂等成功处理
-/// - `delete_dir`：幂等成功（删除已不存在的目录不报错）
-/// - 根目录挂载根据 `NotFound` 决定是否创建前缀。
-///
-/// 不参与 stale-handle 重试（语义上 NOENT 是终态，不是 cache 失效）。
+/// 识别原始 NOENT 和本地 NotFound。并发目录变更可能导致暂时的查找失败，
+/// [`is_retryable_with_invalidation`] 将其归为 `ConcurrentLookupMiss`，允许清除缓存后重试。
+/// `role_lookup_fh` 最终返回 `NotFound` 时，`attach_root` 才按创建许可决定是否创建前缀。
 fn is_nfs_noent(err: &NfsError) -> bool {
     match err {
         NfsError::Nfs3(code) => matches!(code, nfs_rs::Nfs3ErrorCode::NFS3ERR_NOENT),
@@ -242,11 +237,8 @@ fn is_nfs_noent(err: &NfsError) -> bool {
     }
 }
 
-/// `检测"陈旧文件句柄"错误（NFS3ERR_STALE` / `NFS3ERR_BADHANDLE` / `NFS4ERR_STALE` / `NFS4ERR_BADHANDLE`）。
-///
-/// 含义：缓存的 file handle 在服务端已失效（如服务端重启、export 重新生成）。
-/// 与 `NFS4ERR_DELAY` 区分：DELAY 是"服务端繁忙，稍后重试"，由 nfs-rs 层
-/// （`compound()` 中带退避的重试循环）处理，不在 data-mover 层重复处理。
+/// STALE 或 BADHANDLE 表明服务端已不再认可缓存的句柄。
+/// NOENT 可能需要相同的缓存失效处理，但本身不能证明句柄陈旧。
 fn is_stale_handle(err: &NfsError) -> bool {
     match err {
         NfsError::Nfs3(code) => matches!(
@@ -261,17 +253,8 @@ fn is_stale_handle(err: &NfsError) -> bool {
     }
 }
 
-/// `检测"服务端繁忙"错误（NFS4ERR_DELAY`）。
-///
-/// 含义：服务端暂时繁忙，请稍后重试。nfs-rs 层在 `compound()` 中已对单条 RPC
-/// 做了带 jitter 的退避重试。本函数用于 **流式/迭代式操作**（如 `readdirplus`）
-/// 的**操作级重试**：当流式遍历中途某条 RPC 在 nfs-rs 重试耗尽后仍返回 DELAY，
-/// 重新从头开始整个 readdirplus 比"丢弃失败 entry 继续"安全得多
-/// （否则会出现统计计数偏低的 silent data loss）。
-///
-/// 与 [`is_stale_handle`] 的恢复策略不同：
-/// - stale handle: 刷新 `root_fh` + 清除路径缓存
-/// - server busy: 单纯延时再试（nfs-rs 已做，data-mover 在流操作中再试）
+/// 识别仍可由操作层退避的原始 `NFS4ERR_DELAY`。无需刷新句柄。
+/// SDK 已耗尽退避时返回的 `ServerBusy` 不在此处启动第二轮重试。
 fn is_server_busy(err: &NfsError) -> bool {
     matches!(err, NfsError::Nfs4(nfs_rs::Nfs4ErrorCode::NFS4ERR_DELAY))
 }
@@ -381,17 +364,8 @@ fn connection_failure(
     .unwrap_or_else(|_| unreachable!("bounded, NUL-free connection diagnostic"))
 }
 
-/// 检测调用方可通过"清除路径缓存 + 刷新 `root_fh` + 重试"恢复的错误。
-///
-/// 包含：
-/// - **STALE / BADHANDLE**：文件句柄陈旧（[`is_stale_handle`]），刷新后可恢复。
-/// - **NOENT**（[`is_nfs_noent`]）：高并发场景下可能为瞬态——
-///   如 worker A 刚 `mkdir` 完成但 worker B 的 path 缓存尚未失效，
-///   B 此时 LOOKUP 会拿到 NOENT；清除缓存重试可恢复。
-///   若重试耗尽仍 NOENT，调用方应转换为 `FileNotFound`/`DirectoryNotFound`。
-///
-/// **不包含 `NFS4ERR_DELAY`**：DELAY 由 nfs-rs 层（`compound()` 退避重试）处理，
-/// data-mover 层若再叠加重试只会延长等待，无额外收益。
+/// 陈旧句柄和可能由并发变更导致的 NOENT 允许失效缓存后重试。
+/// 调用方控制重试次数并分类最终错误。服务端繁忙不触发缓存失效。
 fn is_retryable_with_invalidation(err: &NfsError) -> bool {
     let code = match err {
         NfsError::Nfs3(nfs_rs::Nfs3ErrorCode::NFS3ERR_BADHANDLE)
@@ -1761,7 +1735,7 @@ impl NFSStorage {
                     }
                 }
                 Err(e) => {
-                    // Stale handle：缓存的 fh 在 NFS 服务器侧已失效，刷新 root_fh 后从根重试
+                    // 句柄失效或并发查找未命中时，刷新根句柄并清除路径缓存后再试。
                     if is_retryable_with_invalidation(&e) && retries < MAX_STALE_RETRIES {
                         debug!(
                             "Stale handle detected in lookup_fh for {:?}, refreshing root_fh and retrying",
@@ -2416,7 +2390,7 @@ mod tests {
 
     #[test]
     fn test_is_stale_handle_excludes_noent() {
-        // NOENT 不属于 stale handle（语义上是终态"对象不存在"，不是"句柄陈旧"）
+        // NOENT 可参与失效重试，但不能单独认定为陈旧句柄。
         let err = NfsError::Nfs3(nfs_rs::Nfs3ErrorCode::NFS3ERR_NOENT);
         assert!(!is_stale_handle(&err));
         assert!(is_nfs_noent(&err));
