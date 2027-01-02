@@ -749,3 +749,46 @@ async fn permanent_probe_denial_is_not_retried_as_the_original_disconnect() {
         assert!(status.failure_signal().failure().is_none());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn probe_throttling_cannot_mask_a_permanent_metadata_denial() {
+    let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, supported());
+    *old.observation.write() = Some(Err(network_failure()));
+    let (new, roles) = fixture_with_capabilities(vec![], None, supported());
+    let mixed = MetadataObservationParts {
+        acl: MetadataObservation::Failed {
+            class: FailureClass::Throttled,
+            transience: Transience::Transient,
+        },
+        xattrs: MetadataObservation::Failed {
+            class: FailureClass::PermissionDenied,
+            transience: Transience::Permanent,
+        },
+        tags: MetadataObservation::Failed {
+            class: FailureClass::Connectivity,
+            transience: Transience::Transient,
+        },
+        ..Default::default()
+    };
+    *roles.observation.write() = Some(Ok(mixed.build().unwrap()));
+    let request = TraversalRequest::new(StoragePath::root()).observation_plan(
+        ObservationPlan::default()
+            .with_acl(ObservationMode::BestEffort)
+            .with_xattrs(ObservationMode::BestEffort)
+            .with_tags(ObservationMode::BestEffort),
+    );
+    let (mut session, status) =
+        recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+    while let Some(item) = session.next_item(&mut Vec::new()).await {
+        assert!(!matches!(item, TraversalItem::Resumed(_)));
+    }
+    let result = session.finish().await;
+    assert!(
+        matches!(result, Err(TraversalTerminalFailure::Session(ref e))
+        if e.class() == FailureClass::PermissionDenied),
+        "{result:?}"
+    );
+    assert_eq!(status.counters().reconnect_attempts, 1);
+    assert_eq!(status.counters().successful_recoveries, 0);
+    assert!(status.failure_signal().failure().is_none());
+}

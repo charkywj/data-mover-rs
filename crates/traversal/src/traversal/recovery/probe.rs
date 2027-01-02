@@ -144,12 +144,14 @@ impl ProbeContext {
                 Ok(verified && guard.failure().is_none() && !self.window.budget.is_exhausted())
             }
             Err(error) => {
-                let reason = guard
+                let refusal = guard
                     .mixed_metadata_failure()
-                    .map(|(cause, _)| cause)
-                    .or_else(|| guard.failure().and_then(|failure| failure.source))
-                    .unwrap_or(error);
-                match permanent_probe_failure(reason) {
+                    .and_then(|(cause, _)| permanent_probe_failure(cause))
+                    .or_else(|| {
+                        let cause = guard.failure().and_then(|failure| failure.source);
+                        permanent_probe_failure(cause.unwrap_or(error))
+                    });
+                match refusal {
                     Some(failure) => Err(TraversalTerminalFailure::Session(failure)),
                     None => Ok(false),
                 }

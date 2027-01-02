@@ -350,18 +350,17 @@ impl ScanFailureSignal {
         observations: MetadataObservations,
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
-        if let Some(failure) = observations.failures().find(|failure| {
-            matches!(
-                failure.class,
-                FailureClass::Connectivity | FailureClass::Timeout
-            )
-        }) {
-            if let Some(other) = observations.failures().find(|other| {
-                !matches!(
-                    other.class,
-                    FailureClass::Connectivity | FailureClass::Timeout
-                )
-            }) {
+        let network = observations
+            .failures()
+            .filter(|f| network_kind(f.class).is_some())
+            .min_by_key(|f| retryable_probe(f.class, f.transience));
+        if let Some(failure) = network {
+            // Family order must not let temporary throttling hide a denial.
+            if let Some(other) = observations
+                .failures()
+                .filter(|f| network_kind(f.class).is_none())
+                .min_by_key(|f| retryable_probe(f.class, f.transience))
+            {
                 self.mixed_metadata.get_or_init(|| {
                     let version = match read {
                         ScanRead::VersionMetadata(_, version, _) => version.clone(),
@@ -502,6 +501,11 @@ impl<F: Future + Send + 'static> Drop for RetainedOperation<F> {
             }));
         }
     }
+}
+
+pub(super) fn retryable_probe(class: FailureClass, transience: Transience) -> bool {
+    (network_kind(class).is_some() || class == FailureClass::Throttled)
+        && transience != Transience::Permanent
 }
 
 pub(super) fn network_kind(class: FailureClass) -> Option<RemoteScanFailureKind> {

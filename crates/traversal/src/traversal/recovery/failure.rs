@@ -3,20 +3,14 @@ use crate::model::{
     BackendSessionFailure, EntryOperationFailure, FailureClass, Operation, Transience,
 };
 use crate::storage::{BackendConnectError, StorageRoleFailure};
+use crate::traversal::scan::retryable_probe;
 use crate::traversal::{ScanSetupError, TraversalTerminalFailure};
-
-fn retryable(error: &BackendSessionFailure) -> bool {
-    matches!(
-        error.class(),
-        FailureClass::Connectivity | FailureClass::Timeout | FailureClass::Throttled
-    ) && error.transience() != Transience::Permanent
-}
 
 pub(super) fn permanent_connect_failure(
     error: &BackendConnectError,
 ) -> Option<BackendSessionFailure> {
     if let Some(cause) = error.session_failure() {
-        return (!retryable(cause)).then(|| cause.clone());
+        return (!retryable_probe(cause.class(), cause.transience())).then(|| cause.clone());
     }
     let (class, reason) = if error.is_not_compiled() {
         (
@@ -35,6 +29,10 @@ pub(super) fn permanent_connect_failure(
     )
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("replacement connection cannot provide traversal roles")]
+struct ProbeSetup(#[source] ScanSetupError);
+
 pub(super) fn setup_failure(error: ScanSetupError) -> TraversalTerminalFailure {
     let class = match error {
         ScanSetupError::Configuration(reason) => {
@@ -45,8 +43,13 @@ pub(super) fn setup_failure(error: ScanSetupError) -> TraversalTerminalFailure {
         ScanSetupError::InvalidDeadline => FailureClass::InvalidInput,
     };
     TraversalTerminalFailure::Session(
-        BackendSessionFailure::new(Operation::Connect, class, Transience::Permanent, error)
-            .unwrap_or_else(|_| unreachable!("bounded scan setup diagnostic")),
+        BackendSessionFailure::new(
+            Operation::Connect,
+            class,
+            Transience::Permanent,
+            ProbeSetup(error),
+        )
+        .unwrap_or_else(|_| unreachable!("bounded scan setup diagnostic")),
     )
 }
 
@@ -65,5 +68,22 @@ pub(super) fn permanent_probe_failure(reason: StorageRoleFailure) -> Option<Back
         )
         .unwrap_or_else(|_| unreachable!("static recovery diagnostic")),
     };
-    (!retryable(&failure)).then_some(failure)
+    (!retryable_probe(failure.class(), failure.transience())).then_some(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+    use crate::storage::{Capability, CapabilityUnavailable};
+
+    #[test]
+    fn replacement_setup_keeps_the_missing_role_in_the_error_chain() {
+        let missing = CapabilityUnavailable::missing_role(Capability::Namespace);
+        let failure = setup_failure(ScanSetupError::Capability(missing));
+        assert!(matches!(failure, TraversalTerminalFailure::Session(e)
+            if e.class() == FailureClass::Unsupported
+            && e.source().is_some_and(|s| s.is::<ScanSetupError>())));
+    }
 }
