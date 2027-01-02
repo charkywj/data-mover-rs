@@ -16,8 +16,8 @@
 //!   cached it, so the level creation passed it without an RPC — is rebuilt once within the call.
 //! - [`NFSStorage::role_rename`] (`src/storage/backends/nfs/client/role_rename.rs`) creates the missing levels of the
 //!   destination's parent the same way before it renames.
-//! - [`NFSStorage::role_lookup_fh`] resolves a path through the handle cache as the legacy
-//!   `lookup_fh` does (same stale / busy retries) but classifies the LOOKUP that failed itself.
+//! - [`NFSStorage::role_lookup_fh`] resolves a path through the handle cache,
+//!   retries stale or busy lookups and classifies the LOOKUP that failed.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -110,7 +110,7 @@ fn lookup_failure(failure: LookupFailure) -> NfsProtocolFailure {
     match failure {
         LookupFailure::Storage(error) => classify_role_error(error),
         LookupFailure::Refresh(error) => error,
-        LookupFailure::Component { error, .. } => classify_error(error),
+        LookupFailure::Component(error) => classify_error(error),
     }
 }
 

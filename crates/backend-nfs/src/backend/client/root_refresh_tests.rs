@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::{GLOBAL_CACHE, NFSStorage, classify_role_error, create_nfs_role_storage};
+use super::{GLOBAL_CACHE, NFSStorage, create_nfs_role_storage};
 use crate::model::{
     EntryKind, FailureClass, IdentityStrength, MetadataObservation, MetadataObservations,
     MetadataProvenance, ObservedEntry, SourceIdentity, SourceVersion, StoragePath,
@@ -122,7 +122,7 @@ impl Server {
             (ORIGINAL, GBK_FILE) | (ORIGINAL | REPLACEMENT | NESTED, b"purge") => {
                 lookup_ok(LINKED_FILE, 1)
             }
-            (ORIGINAL, b"absent") => lookup_error(2),
+            (ORIGINAL | EXPORT, b"absent") => lookup_error(2),
             (ORIGINAL, b"denied") => lookup_error(13), // NFS3ERR_ACCES.
             _ => panic!("unexpected LOOKUP {parent:?}/{name:?}"),
         }
@@ -166,6 +166,13 @@ impl Server {
                 }
                 (ACL_PROGRAM, 0) | (MOUNT_PROGRAM, 3) => Vec::new(), // NFSACL NULL, MOUNT UMNT.
                 (NFS_PROGRAM, 3) => self.lookup(request),
+                (NFS_PROGRAM, 9) => {
+                    assert_eq!(take_opaque(&mut request).as_ref(), EXPORT);
+                    assert_eq!(take_opaque(&mut request).as_ref(), b"absent");
+                    let mut payload = 13u32.to_be_bytes().to_vec(); // MKDIR NFS3ERR_ACCES.
+                    payload.extend_from_slice(&[0; 8]);
+                    payload
+                }
                 (NFS_PROGRAM, 17) => encoded_directory(request),
                 (NFS_PROGRAM, 12) => {
                     let parent = take_opaque(&mut request);
@@ -269,7 +276,10 @@ async fn stale_lookup_keeps_the_configured_root_binding() {
         timeout(Duration::from_secs(5), async {
             let (url, server, task) = start_server(next_root).await;
             let (storage, prefix) = NFSStorage::mount_and_build(&url, None, None).await.unwrap();
-            let storage = storage.attach_root(prefix, false).await.unwrap();
+            let storage = storage
+                .attach_root(prefix, false)
+                .await
+                .unwrap_or_else(|failure| panic!("cannot attach prefix: {:?}", failure.class));
             let clone = storage.clone();
             let scope = storage.get_root_fh();
             let cached = (PathBuf::from("cached"), scope.clone());
@@ -303,9 +313,7 @@ async fn stale_lookup_keeps_the_configured_root_binding() {
                     let (Err(ordinary), Err(fresh)) = (ordinary, fresh) else {
                         panic!("stale and fresh lookups must refuse a changed root");
                     };
-                    server.stale_leaf.store(true, Ordering::Release);
-                    let legacy = storage.lookup_fh(Path::new("leaf")).await.unwrap_err();
-                    for error in [ordinary, fresh, classify_role_error(legacy)] {
+                    for error in [ordinary, fresh] {
                         assert_eq!(error.class, FailureClass::Conflict);
                         assert_eq!(error.transience, Transience::Permanent);
                         if matches!(next_root, RootReply::Missing) {
@@ -463,26 +471,82 @@ async fn read_role_retains_sdk_open_refusal() {
 
 #[tokio::test]
 async fn prefix_connection_preserves_lookup_refusal() {
+    assert_prefix_error(
+        "configured/denied",
+        false,
+        FailureClass::PermissionDenied,
+        Nfs3ErrorCode::NFS3ERR_ACCES,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn prefix_connection_preserves_creation_refusal() {
+    assert_prefix_error(
+        "absent",
+        true,
+        FailureClass::PermissionDenied,
+        Nfs3ErrorCode::NFS3ERR_ACCES,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn prefix_connection_preserves_missing_name() {
+    assert_prefix_error(
+        "absent",
+        false,
+        FailureClass::NotFound,
+        Nfs3ErrorCode::NFS3ERR_NOENT,
+    )
+    .await;
+}
+
+async fn assert_prefix_error(
+    prefix: &str,
+    create: bool,
+    class: FailureClass,
+    status: Nfs3ErrorCode,
+) {
     timeout(Duration::from_secs(5), async {
         let (url, _, task) = start_server(RootReply::Same).await;
-        let url = url.replace(":configured?", ":configured/denied?");
-        let Err(error) = create_nfs_role_storage(&url, None, false, None).await else {
+        let url = url.replace(":configured?", &format!(":{prefix}?"));
+        let Err(error) = create_nfs_role_storage(&url, None, create, None).await else {
             panic!("the configured prefix should be denied");
         };
         let failure = error
             .downcast_ref::<crate::model::BackendSessionFailure>()
             .unwrap();
         assert_eq!(failure.operation(), crate::model::Operation::Connect);
-        assert_eq!(failure.class(), FailureClass::PermissionDenied);
+        assert_eq!(failure.class(), class);
         assert_eq!(failure.transience(), Transience::Permanent);
         let sdk = std::iter::successors(failure.source(), |&e| e.source())
             .find_map(|source| source.downcast_ref::<NfsError>());
         assert!(matches!(
             sdk,
-            Some(NfsError::Nfs3(Nfs3ErrorCode::NFS3ERR_ACCES))
+            Some(NfsError::Nfs3(code)) if *code == status
         ));
         task.await.unwrap().unwrap();
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn mount_preserves_socket_route_failures() {
+    use io::ErrorKind;
+
+    for kind in [
+        ErrorKind::NetworkUnreachable,
+        ErrorKind::HostUnreachable,
+        ErrorKind::NetworkDown,
+        ErrorKind::AddrNotAvailable,
+    ] {
+        let failure = super::mount_failure(NfsError::Io(io::Error::from(kind)));
+        assert_eq!(failure.class(), FailureClass::Connectivity);
+        assert_eq!(failure.transience(), Transience::Transient);
+        assert!(failure.source().is_some());
+    }
+    let failure = super::mount_failure(NfsError::Io(io::Error::from(ErrorKind::InvalidData)));
+    assert_eq!(failure.class(), FailureClass::Protocol);
 }

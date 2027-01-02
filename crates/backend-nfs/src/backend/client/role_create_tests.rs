@@ -450,10 +450,6 @@ async fn stale_and_busy_retries_are_bounded_and_report_the_last_cause() {
 /// The parent lookup before MKDIR / CREATE is classified from the LOOKUP's own error.
 #[test]
 fn a_failed_parent_lookup_keeps_the_role_classification() {
-    let component = |error| LookupFailure::Component {
-        dirname: "d".to_owned(),
-        error,
-    };
     for (error, class, transience) in [
         (
             NfsError::Nfs3(V3::NFS3ERR_ACCES),
@@ -489,7 +485,7 @@ fn a_failed_parent_lookup_keeps_the_role_classification() {
             Transience::Unknown,
         ),
     ] {
-        let classified = lookup_failure(component(error));
+        let classified = lookup_failure(LookupFailure::Component(error));
         assert_eq!(
             (classified.class, classified.transience),
             (class, transience)
