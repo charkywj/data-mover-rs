@@ -448,22 +448,29 @@ const STATUS_LOGON_TYPE_NOT_GRANTED: u32 = 0xC000_015B;
 const STATUS_ACCOUNT_EXPIRED: u32 = 0xC000_0193;
 const STATUS_PASSWORD_MUST_CHANGE: u32 = 0xC000_0224;
 
+fn is_unmodeled_account_refusal(status: u32) -> bool {
+    matches!(
+        status,
+        STATUS_NO_SUCH_USER
+            | STATUS_PASSWORD_RESTRICTION
+            | STATUS_ACCOUNT_RESTRICTION
+            | STATUS_INVALID_LOGON_HOURS
+            | STATUS_INVALID_WORKSTATION
+            | STATUS_PASSWORD_EXPIRED
+            | STATUS_ACCOUNT_DISABLED
+            | STATUS_LOGON_NOT_GRANTED
+            | STATUS_LOGON_TYPE_NOT_GRANTED
+            | STATUS_ACCOUNT_EXPIRED
+            | STATUS_PASSWORD_MUST_CHANGE
+    )
+}
+
 fn classify_status(status: u32) -> (FailureClass, Transience) {
     use smb_domain::protocol::Status;
 
     // Statuses the pinned smb-rs `Status` enum does not model yet.
     match status {
-        STATUS_NO_SUCH_USER
-        | STATUS_PASSWORD_RESTRICTION
-        | STATUS_ACCOUNT_RESTRICTION
-        | STATUS_INVALID_LOGON_HOURS
-        | STATUS_INVALID_WORKSTATION
-        | STATUS_PASSWORD_EXPIRED
-        | STATUS_ACCOUNT_DISABLED
-        | STATUS_LOGON_NOT_GRANTED
-        | STATUS_LOGON_TYPE_NOT_GRANTED
-        | STATUS_ACCOUNT_EXPIRED
-        | STATUS_PASSWORD_MUST_CHANGE => {
+        _ if is_unmodeled_account_refusal(status) => {
             return (FailureClass::Authentication, Transience::Permanent);
         }
         super::protocol::STATUS_PRIVILEGE_NOT_HELD => {
