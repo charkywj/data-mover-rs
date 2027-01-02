@@ -26,12 +26,12 @@ impl RecoveryTarget {
     // The failed plan came from a different role. Keep the identity/version binding
     // for every remaining call. If none applies, still verify the same path remotely.
     pub(in crate::traversal) fn apply_capabilities(&mut self, caps: MetadataCapabilities) {
-        let plan = match &mut self.read {
-            ScanRead::Metadata(plan)
-            | ScanRead::BoundMetadata(plan, _)
-            | ScanRead::CopyMetadata(plan, _)
-            | ScanRead::VersionMetadata(plan, _, _) => plan,
-            _ => return,
+        let (ScanRead::Metadata(plan)
+        | ScanRead::BoundMetadata(plan, _)
+        | ScanRead::CopyMetadata(plan, _)
+        | ScanRead::VersionMetadata(plan, _, _)) = &mut self.read
+        else {
+            return;
         };
         if !plan.permits_io() {
             return;
