@@ -11,7 +11,7 @@
 //!   it is a directory; a probe that fails beyond the level (`Cancelled`, `Connectivity`,
 //!   `Timeout`, `Authentication`, `Throttled`) reports itself; otherwise the refusal stands.
 //! - [`NFSStorage::role_create_file_exclusive`] creates those levels, then CREATEs the file
-//!   exclusively, classifying the server's answer itself (`classify_error`, keeping its status). A
+//!   exclusively, classifying the server's answer itself (`classify_mutation_error`, keeping its status). A
 //!   parent that is gone once its stale cached handle was forgotten — deleted after this process
 //!   cached it, so the level creation passed it without an RPC — is rebuilt once within the call.
 //! - [`NFSStorage::role_rename`] (`src/storage/backends/nfs/client/role_rename.rs`) creates the missing levels of the

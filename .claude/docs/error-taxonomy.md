@@ -211,7 +211,7 @@ legacy 递归 `create_dir_all`，而是 `role_create_all`：从句柄缓存里�
 `Namespace::rename` 的诊断写目的路径）。与该层无关的失败（`Cancelled` / `Connectivity` / `Timeout` / `Authentication` / `Throttled`）
 不打层，报在原条目上；会话级失败不受影响。目的端 prepare 的 `transient_collision` 不再把它当撞名：打了层的 `NotFound` /
 `Conflict` 保持原类别与 transience（`NotFound` 经 `transient_if_gone` 已是 Transient；`in_the_way` 是 `Conflict` / Unknown），
-此前被改成 `Conflict` / Transient。只有 NFS 这样报；CIFS / HDFS / Local 的写路径建父目录失败仍报在原条目上。独占 CREATE 自己被拒也直接经 `classify_error`
+此前被改成 `Conflict` / Transient。只有 NFS 这样报；CIFS / HDFS / Local 的写路径建父目录失败仍报在原条目上。独占 CREATE 最终失败经 `classify_mutation_error` 分类
 （`ACCES` / `ROFS` → `PermissionDenied`，保留状态名）；父目录缓存句柄 `STALE` 且父目录已被外部删掉 → 同一次调用里
 重建一次。legacy 调用方（`StorageEnum`、legacy `create_file` / `rename`）不变。
 

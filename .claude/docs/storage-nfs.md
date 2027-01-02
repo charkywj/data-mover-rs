@@ -327,7 +327,7 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
   stage / 指针临时名）与 `Staged` / `Namespace` 的 `rename` 先 `role_create_all(父目录)`：从句柄缓存里最深的一层往下
   逐层调一层 MKDIR，被拒（条目 `PermissionDenied`）的层 LOOKUP 一次，是目录则继续，探测 `Cancelled` / `Connectivity` / `Timeout` /
   `Authentication` / `Throttled` 报探测的失败，否则报原来的拒绝 —— 与 `storage::create_directory_all` 同一规则。
-  整条父路径都在缓存里 → 零 RPC。独占 CREATE 的回答直接 `classify_error`（`ACCES` / `ROFS` → `PermissionDenied` /
+  整条父路径都在缓存里 → 零 RPC。独占 CREATE 最终失败经 `classify_mutation_error` 分类（`ACCES` / `ROFS` → `PermissionDenied` /
   Permanent，保留状态名）；`STALE` → 忘掉缓存再解析父目录，父目录已被外部删掉（`NotFound`）→ 同一次调用里
   `role_create_all` 重建一次再 CREATE。rename 本身（`src/storage/backends/nfs/client/role_rename.rs`，NFS 收尾）按 role 解析两个父目录
   （`role_lookup_fh`）后发 RENAME，回答直接 `classify_error`：`ACCES` / `PERM` / `ROFS` → `PermissionDenied` / Permanent，
