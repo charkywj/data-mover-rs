@@ -243,9 +243,9 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
   消费方 drop 或取消 → 下一条之前停，**不放弃在途的 READDIRPLUS**（NFSv4.1 被取消的请求会把 session slot 围起来）。
   - **下钻提示**：每个子目录带一份**拷贝**出来的文件句柄（`DescentHint`，从不引用回复缓冲），遍历下钻时带回来，
     子目录直接用它发 READDIRPLUS，不再每目录 LOOKUP。没有提示（遍历根、`delete_tree` 这类不带提示的
-    调用方）或提示失效（`STALE` / `BADHANDLE` / `FHEXPIRED`）才按路径 `lookup_fh`（它照旧读写 `GLOBAL_CACHE`）。
+    调用方）或提示失效（`STALE` / `BADHANDLE` / `FHEXPIRED`）才按路径 `role_lookup_fh`（它照旧读写 `GLOBAL_CACHE`）。
   - **列举不再写 `GLOBAL_CACHE`**：C7 之前每列一个目录就把所有子目录句柄写进去，m1-source 整树上缓存常驻约
-    13.5 万项 / 92 MB、另有过期碎片约 99 MB（P7 §12.7 内存根因）。变更路径（`create_dir_all`、`lookup_fh`、
+    13.5 万项 / 92 MB、另有过期碎片约 99 MB（P7 §12.7 内存根因）。变更路径（`create_dir_all`、`role_lookup_fh`、
     rmdir / rename 的失效）照旧用它。
   - **重试分类**：句柄失效 → 解析路径（提示失效时一次，之后忘掉缓存再解析
     至多 3 次）；`DELAY` / `JUKEBOX` / `GRACE` 的原生 ServerBusy 耗尽结果保持 Throttled，
@@ -409,7 +409,7 @@ LDAP/NIS 的 SVM 会让普通用户都走名字形式，拷过去就全是 nobod
 3. 调 `backend-specialist` agent 传 `nfs`。
 4. 改完跑 `make e2e-nfs` (需测试服务器)。
 
-目录列举的路径句柄解析使用 `role_lookup_fh`，保留原生 LOOKUP 的 Connectivity/Timeout 分类。旧 `lookup_fh` 会把原生错误转成字符串，不能用于扫描角色，否则恢复期间并发目录失败会被误报成 Protocol/Unknown。
+目录列举的路径句柄解析使用 `role_lookup_fh`，保留原生 LOOKUP 的 Connectivity/Timeout 分类。根前缀挂载复用同一查找入口。解析前缀或创建目录失败时保留原生原因，只有明确不存在且允许创建时才会创建前缀。
 
 ### 根目录观察与持久性
 

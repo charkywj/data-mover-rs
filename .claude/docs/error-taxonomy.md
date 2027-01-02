@@ -136,6 +136,10 @@ role-based S3（`crates/backend-s3/src/backend/client/role_protocol.rs` → `Fai
 
 ### NFS
 
+挂载和只读 LOOKUP 遇到原生 I/O 错误 `NetworkUnreachable`、`HostUnreachable`、
+`NetworkDown` 或 `AddrNotAvailable`，按 `Connectivity` / Transient 处理。
+根前缀查找和创建失败均保留连接阶段及协议证据。写请求结果未知时仍遵循变更操作的恢复规则。
+
 | 来源 errno | 映射到 |
 |---|---|
 | `EACCES` | `PermissionDenied(...)` |
@@ -183,8 +187,8 @@ nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名�
 namespace 角色的 `CreateDirectory`（MKDIR，只建一层，`src/nfs/role_namespace.rs`）也直接走这张表：此前它转发给 legacy
 递归 `create_dir_all`，MKDIR 被拒经字符串包装成 `NfsError`，在 role 层是 `Protocol` / Unknown（可重试）且没有状态名；
 现在 `ACCES` / `PERM` / `ROFS` 是条目 `PermissionDenied` / Permanent（诊断如 `NFS role failed: NFS3ERR_ACCES (access denied)`）。
-MKDIR 前解析父目录的 LOOKUP 也按这张表（`role_lookup_fh`，`src/nfs/role_create.rs`；stale / 忙的重试与 legacy
-`lookup_fh` 相同）：`ACCES` / `PERM` / `ROFS` → `PermissionDenied` / Permanent，`NOENT` → `NotFound`，断连 → `Connectivity`，
+挂载根前缀及 MKDIR 前解析父目录均使用 `crates/backend-nfs/src/backend/client/role_create.rs`
+的 `role_lookup_fh`，保留句柄失效和服务端繁忙时的重试。`ACCES` / `PERM` / `ROFS` → `PermissionDenied` / Permanent，`NOENT` → `NotFound`，断连 → `Connectivity`，
 保留状态名（此前经 legacy `classify_role_error`，`NOENT` 以外一律 `Protocol` / Unknown）。
 `EXIST` 不是失败：LOOKUP 该名字，是目录即成功；不是目录则删掉再建（rsync 语义，重试用尽 → `Conflict` / Unknown；REMOVE 回
 `NOENT`，或回 `ISDIR` / `NOTEMPTY` —— 并发任务已删掉它并建好了目录 —— 都当作已删，下一次 MKDIR 见分晓）。
@@ -219,14 +223,19 @@ re-lookup 仍走 legacy `classify_role_error`，失败时没有状态。
 
 ### CIFS
 
-CIFS 只有 role-based 实现，不经过 `StorageError`；映射表在
-`src/storage/backends/cifs/source.rs::classify_status`，产出 `FailureClass` + `Transience`：
+CIFS 通过 `crates/backend-cifs/src/backend/source.rs` 的 `classify_status`
+将服务端状态映射为 `FailureClass` 和 `Transience`。建立共享连接和检查根目录时，
+`connection.rs` 还识别裸 socket 和传输层包裹的 I/O 原因。路由不可达、网络关闭或
+本地地址不可用归为 `Connectivity` / Transient。结果未知的写入仍沿用原有保护。
 
 | NTSTATUS | FailureClass | Transience |
 |---|---|---|
 | `STATUS_OBJECT_NAME_NOT_FOUND` / `STATUS_OBJECT_PATH_NOT_FOUND` | `NotFound` | Permanent |
 | `STATUS_ACCESS_DENIED` | `PermissionDenied` | Permanent |
 | `STATUS_WRONG_PASSWORD` / `STATUS_LOGON_FAILURE` / `STATUS_USER_ACCOUNT_LOCKED_OUT` | `Authentication` | Permanent |
+| `STATUS_NO_SUCH_USER` / `STATUS_PASSWORD_RESTRICTION` / `STATUS_ACCOUNT_RESTRICTION` | `Authentication` | Permanent |
+| `STATUS_INVALID_LOGON_HOURS` / `STATUS_INVALID_WORKSTATION` / `STATUS_PASSWORD_EXPIRED` / `STATUS_ACCOUNT_DISABLED` | `Authentication` | Permanent |
+| `STATUS_LOGON_NOT_GRANTED` / `STATUS_LOGON_TYPE_NOT_GRANTED` / `STATUS_ACCOUNT_EXPIRED` / `STATUS_PASSWORD_MUST_CHANGE` | `Authentication` | Permanent |
 | `STATUS_OBJECT_NAME_COLLISION` (mkdir 已存在) / `STATUS_DIRECTORY_NOT_EMPTY` (删非空目录) | `Conflict` | Permanent |
 | `STATUS_SHARING_VIOLATION` / `STATUS_DELETE_PENDING` | `Conflict` | Transient |
 | `STATUS_DISK_FULL` | `Capacity` | Permanent |
@@ -239,8 +248,8 @@ CIFS 只有 role-based 实现，不经过 `StorageError`；映射表在
 | `STATUS_CANNOT_DELETE` (0xC0000121) | `PermissionDenied` | **Unknown** |
 | 其他 NTSTATUS / 非状态类 smb 错误 | `Protocol` | Unknown |
 
-最后两个状态不在固定的 smb-rs `Status` 枚举里，`classify_status` 先按裸 `u32` 匹配，再走
-`Status::try_from`。`STATUS_CANNOT_DELETE` 的 transience 是 `Unknown` 而不是 `Permanent`：
+对固定版本 smb-rs 未枚举的账户拒绝、`STATUS_NOT_A_DIRECTORY` 和 `STATUS_CANNOT_DELETE`，
+`classify_status` 先匹配原始状态码，再调用 `Status::try_from`。`STATUS_CANNOT_DELETE` 保留 `Unknown`。
 只读属性是永久的，但被映射/占用的文件会自己恢复，服务端不区分两者，写死 `Permanent` 会让
 后者永远不重试。
 
