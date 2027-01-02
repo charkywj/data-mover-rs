@@ -77,6 +77,9 @@ pub enum ObservationSupport {
 pub enum TimestampField {
     Accessed,
     Modified,
+    /// Birth time of the file. Check the role’s field capability before filtering.
+    /// A populated `TimestampMetadata::created` alone is insufficient because NFS
+    /// snapshots can carry attribute change time (`ctime`) in that slot.
     Created,
 }
 
