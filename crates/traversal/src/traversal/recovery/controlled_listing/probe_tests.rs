@@ -341,22 +341,9 @@ async fn only_named_missing_children_may_be_ignored_on_a_disconnected_page() {
             reconnect(new),
         )
         .unwrap();
-        let (resumed, result) = drain(session).await;
-        if named {
-            assert!(
-                matches!(result, Ok(TraversalOutcome::Completed(_))),
-                "{result:?}"
-            );
-        } else {
-            assert!(
-                matches!(result, Err(TraversalTerminalFailure::Session(ref e))
-                if e.class() == FailureClass::NotFound),
-                "{result:?}"
-            );
-        }
-        assert_eq!(resumed, u64::from(named));
-        assert_eq!(status.counters().reconnect_attempts, u64::from(named));
-        assert!(status.failure_signal().failure().is_none());
+        let count = u64::from(named);
+        let refusal = (!named).then_some((Operation::Traverse, FailureClass::NotFound));
+        assert_recovery(session, status, refusal, count, count).await;
     }
 }
 
