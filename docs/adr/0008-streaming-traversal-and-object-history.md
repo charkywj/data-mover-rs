@@ -158,8 +158,9 @@ future incompatible published formats require a new version and unknown versions
 
 When an ordinary restart interrupts delivery of a segmented history, the old attempt finishes
 the current group before emitting `Resumed`. A broken group cannot be followed by a successful
-restart. Caller cancellation and the original recovery deadline still apply while output is
-blocked.
+restart. Caller cancellation can interrupt a blocked send at any time. The original recovery
+deadline applies while the probe is pending. Once verification succeeds, waiting for the
+consumer to drain the group no longer consumes the recovery budget.
 
 These scan checkpoints are independent of destination-resident transfer recovery (ADR-0006).
 
