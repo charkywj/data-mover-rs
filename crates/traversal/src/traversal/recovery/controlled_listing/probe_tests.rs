@@ -103,24 +103,31 @@ async fn ordinary_probe_prunes_unavailable_acl_and_still_verifies_the_failed_pat
 }
 
 #[tokio::test(start_paused = true)]
-async fn unavailable_inline_acl_probes_the_original_path_without_the_old_plan() {
-    for support in [
-        ObservationSupport::Unsupported,
-        ObservationSupport::NotApplicable,
+async fn inline_acl_probe_accepts_no_inline_answer_and_respects_replacement_support() {
+    for (support, mode) in [
+        (ObservationSupport::Supported, ObservationMode::InlineOnly),
+        (ObservationSupport::Supported, ObservationMode::BestEffort),
+        (ObservationSupport::Unsupported, ObservationMode::BestEffort),
+        (
+            ObservationSupport::NotApplicable,
+            ObservationMode::BestEffort,
+        ),
     ] {
         let (initial, old, new, roles) = acl_replacement(support);
         old.fail_inline.store(true, Ordering::Relaxed);
         // This role cannot answer observe_listed, which is a valid implementation.
         *roles.observation.write() = Some(Ok(MetadataObservations::default()));
-        let request = TraversalRequest::new(StoragePath::root())
-            .observation_plan(ObservationPlan::default().with_acl(ObservationMode::BestEffort));
+        let plan = ObservationPlan::default().with_acl(mode);
+        let request = TraversalRequest::new(StoragePath::root()).observation_plan(plan);
         check_probe(&initial, new, request, None).await;
+        assert_eq!(*old.inline_plan.read(), Some(plan));
         assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
         assert_eq!(
             *roles.fresh_path.read(),
             Some(StoragePath::new("file").unwrap())
         );
-        assert!(roles.inline_plan.read().is_none());
+        let expected_inline = (support == ObservationSupport::Supported).then_some(plan);
+        assert_eq!(*roles.inline_plan.read(), expected_inline);
         assert!(roles.observed_plan.read().is_none());
     }
 }
