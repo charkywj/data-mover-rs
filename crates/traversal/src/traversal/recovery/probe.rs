@@ -7,6 +7,7 @@ use tokio::time::sleep;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::{Ready, RecoveryCounters, TraversalReconnect, TraversalRecoveryState, Window};
+use crate::model::MetadataCapabilities;
 use crate::storage::Storage;
 use crate::traversal::scan::{RecoveryTarget, RetainedOperation};
 use crate::traversal::{ScanFailureSignal, TraversalRequest};
@@ -90,8 +91,8 @@ impl ProbeContext {
                     .inspect_err(|error| self.window.budget.refuse(*error))
                     .ok()
             };
-            admit()?;
-            if self.verify(&storage, &guard).await {
+            let before = admit()?;
+            if self.verify(&storage, &guard, before.capabilities).await {
                 let admission = admit()?;
                 return Some(Ready {
                     source,
@@ -102,10 +103,16 @@ impl ProbeContext {
         }
     }
 
-    async fn verify(&self, storage: &Storage, guard: &ScanFailureSignal) -> bool {
-        let Some(target) = self.target.clone() else {
+    async fn verify(
+        &self,
+        storage: &Storage,
+        guard: &ScanFailureSignal,
+        capabilities: MetadataCapabilities,
+    ) -> bool {
+        let Some(mut target) = self.target.clone() else {
             return false;
         };
+        target.apply_capabilities(capabilities);
         guard.watch_recovery(target.clone(), self.window.budget.clone());
         let verified = tokio::select! {
             biased;

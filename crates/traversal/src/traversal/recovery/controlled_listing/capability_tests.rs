@@ -612,3 +612,47 @@ async fn controlled_metadata_rejects_downgrade_during_replay_even_with_a_value()
     assert_replay_conflict(initial, new, ObservationMode::BestEffort).await;
     assert!(roles.on_observe.read().is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_probe_prunes_unavailable_acl_and_still_verifies_the_failed_path() {
+    for remaining in [ObservationMode::InlineOnly, ObservationMode::BestEffort] {
+        for support in [
+            ObservationSupport::Unsupported,
+            ObservationSupport::NotApplicable,
+        ] {
+            let before = supported().with(MetadataFamily::Acl, ObservationSupport::Supported);
+            let (initial, old) = fixture_with_capabilities(vec![Ok(page(&["file"]))], None, before);
+            *old.observation.write() = Some(Err(network_failure()));
+            let (new, roles) = fixture_with_capabilities(
+                vec![],
+                None,
+                supported().with(MetadataFamily::Acl, support),
+            );
+            *roles.observation.write() = Some(Ok(with_modified()));
+            let plan = ObservationPlan::default()
+                .with_acl(ObservationMode::BestEffort)
+                .with_timestamps(remaining);
+            let request = modified_request().observation_plan(plan);
+            let (mut session, status) =
+                recoverable_traversal(&initial, request, policy(), reconnect(new)).unwrap();
+            while session.next_item(&mut Vec::new()).await.is_some() {}
+            let result = session.finish().await;
+            assert!(
+                matches!(result, Ok(TraversalOutcome::Completed(_))),
+                "{result:?}"
+            );
+            assert_eq!(status.counters().reconnect_attempts, 1);
+            assert_eq!(status.counters().successful_recoveries, 1);
+            assert_eq!(roles.listings.load(Ordering::Relaxed), 1);
+            if remaining == ObservationMode::InlineOnly {
+                assert!(roles.observed_plan.read().is_none());
+                assert_eq!(roles.fresh_stats.load(Ordering::Relaxed), 1);
+            } else {
+                assert_eq!(
+                    *roles.observed_plan.read(),
+                    Some(ObservationPlan::default().with_timestamps(remaining))
+                );
+            }
+        }
+    }
+}

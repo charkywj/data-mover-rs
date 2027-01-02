@@ -79,6 +79,8 @@ applies it to every field without an explicit override. Support does not guarant
 particular entry.
 
 Ordinary recovery repeats admission on each fresh connection before probing the failed read.
+The probe omits unavailable optional metadata according to that admission. If no additional
+metadata call remains, a fresh stat of the failed path must still verify connectivity.
 The probe may update the role's capability cache. After a successful probe, admission runs
 again before reporting recovery. Replay uses that final snapshot, even when draining the old
 output delays handoff. A refusal at either check ends the attempt with a configuration error.

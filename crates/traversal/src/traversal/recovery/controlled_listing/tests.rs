@@ -26,6 +26,7 @@ struct Fixture {
     capabilities: RwLock<MetadataCapabilities>,
     on_list: RwLock<Option<MetadataCapabilities>>,
     on_observe: RwLock<Option<MetadataCapabilities>>,
+    observed_plan: RwLock<Option<ObservationPlan>>,
     observation: RwLock<Option<Result<MetadataObservations, StorageRoleFailure>>>,
     pages: Vec<Result<ListingPage, StorageRoleFailure>>,
     replace_after: Option<usize>,
@@ -222,8 +223,9 @@ impl Metadata for Fixture {
     async fn observe(
         &self,
         _: &StoragePath,
-        _: ObservationPlan,
+        plan: ObservationPlan,
     ) -> Result<MetadataObservations, StorageRoleFailure> {
+        *self.observed_plan.write() = Some(plan);
         if let Some(next) = self.on_observe.write().take() {
             *self.capabilities.write() = next;
         }
@@ -267,6 +269,7 @@ fn fixture_with_capabilities(
         capabilities: RwLock::new(capabilities),
         on_list: RwLock::new(None),
         on_observe: RwLock::new(None),
+        observed_plan: RwLock::new(None),
         observation: RwLock::new(None),
         pages,
         replace_after,

@@ -6,7 +6,10 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::{GuardedMetadata, GuardedNamespace, RecoveryTarget, ScanFailureSignal, ScanRead};
-use crate::model::{FailureClass, ObservationPlan, SourceVersion};
+use crate::model::{
+    FailureClass, MetadataCapabilities, MetadataFamily, ObservationMode, ObservationPlan,
+    ObservationSupport, SourceVersion,
+};
 use crate::storage::{
     ListRequest, ListingStream, Metadata, Namespace, Storage, StorageRoleFailure,
 };
@@ -20,6 +23,33 @@ impl Drop for CancelListing {
 }
 
 impl RecoveryTarget {
+    // The failed plan came from a different role. Keep the identity/version binding
+    // for every remaining call. If none applies, still verify the same path remotely.
+    pub(in crate::traversal) fn apply_capabilities(&mut self, caps: MetadataCapabilities) {
+        let plan = match &mut self.read {
+            ScanRead::Metadata(plan)
+            | ScanRead::BoundMetadata(plan, _)
+            | ScanRead::CopyMetadata(plan, _)
+            | ScanRead::VersionMetadata(plan, _, _) => plan,
+            _ => return,
+        };
+        if !plan.permits_io() {
+            return;
+        }
+        for family in MetadataFamily::ALL {
+            match (plan.mode(family), caps.support(family)) {
+                (ObservationMode::BestEffort, ObservationSupport::Unsupported)
+                | (_, ObservationSupport::NotApplicable) => {
+                    *plan = plan.with(family, ObservationMode::Omit);
+                }
+                _ => {}
+            }
+        }
+        if !plan.permits_io() {
+            self.read = ScanRead::Stat;
+        }
+    }
+
     pub(in crate::traversal) async fn probe(
         &self,
         storage: &Storage,
@@ -62,7 +92,7 @@ impl RecoveryTarget {
     ) -> Result<(), StorageRoleFailure> {
         let path = &self.path;
         match &self.read {
-            ScanRead::Stat => namespace.stat(path, false).await.map(|_| ()),
+            ScanRead::Stat => namespace.stat(path, true).await.map(|_| ()),
             ScanRead::ReadLink => namespace.read_link(path).await.map(|_| ()),
             ScanRead::Listing {
                 page,
