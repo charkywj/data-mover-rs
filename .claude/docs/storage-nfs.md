@@ -152,6 +152,8 @@ data-mover 什么都不设。实测（2026-09-27）：ONTAP 9 各版本公布 1 
 | `ECONNRESET` / `ETIMEDOUT` | `Connectivity` / `Timeout`，均为 Transient | 直接上报，列举不另加网络退避 |
 | `NetworkUnreachable` / `HostUnreachable` / `NetworkDown` / `AddrNotAvailable` | 裸 I/O 或 SDK 允许 Retry、Remount 时为 `Connectivity` / Transient | 直接上报，由遍历层决定是否重连 |
 | `EAGAIN` 等其余 I/O 错误 | 按 SDK 恢复指示和具体原因分类 | 只有 `NfsRestart::Resend` 走 250 ms / 1 s / 2 s 重发预算 |
+| 原始 `DELAY` / `JUKEBOX` / `GRACE` | `Throttled` / Transient | `restart_for_status` 返回 `Backoff`，在列举的节流预算内退避 |
+| SDK 退避耗尽的 `ServerBusy` | `Throttled` / Transient | 保留原因并直接上报，列举不再退避 |
 | `NOENT` | `NotFound` | 具体按子项消失或目录句柄失效处理 |
 | `NFS3ERR_NOSPC` / `NFS4ERR_NOSPC` | `Capacity` | 直接上报 |
 

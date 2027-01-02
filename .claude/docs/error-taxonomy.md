@@ -177,14 +177,15 @@ nfs-rs 错误产出 `FailureClass` + `Transience`，并记下服务端状态名�
 | `Io` TimedOut | `Timeout` | Transient |
 | 挂载和扫描所用的只读操作中的套接字路由错误（裸 I/O 或 SDK 的 Retry / Remount 包装） | `Connectivity` | Transient |
 | 其他 `Io` / `Rpc` | `Protocol` | Unknown |
-| `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` / `NFS4ERR_GRACE`（`GRACE` 自 P7 C7 起，此前是 `Protocol` / Unknown）（服务端忙 / 重启后的恢复期。`NFS4ERR_DELAY`、`NFS4ERR_GRACE` 由 nfs-rs 先退避，用尽后返回原状态；role 列举首页前后都按列举的节流预算退避、保留缓冲从 cookie 续读（C7c；首页前由 `c0ff649` 补齐），预算用尽是该列举的失败；其他 role 路径的 `NFS3ERR_JUKEBOX` 仍立即浮出——待补） | **`Throttled`** | Transient |
+| 原始 `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX` / `NFS4ERR_GRACE` | `Throttled` | Transient |
+| nfs-rs 退避耗尽返回的 `ServerBusy`（保留源状态名，列举直接上报） | `Throttled` | Transient |
 | 其他服务端状态（如 `NFS4ERR_BADOWNER`、`NFS4ERR_STALE`） | `Protocol` | Unknown |
 
 上面 `Conflict` / `Unsupported` / `InvalidInput` / `DQUOT` 这几行自 2026-09-27（NFS 收尾）起；此前落在最后一行 `Protocol` / Unknown。
 目的端 prepare 的独占 CREATE 撞名（`Conflict`，没有状态名）仍改成 `Conflict` / Transient（别的写者的，重试即解，
 `at_destination.rs::transient_collision`）；服务端给了状态名的 `Conflict`（如父路径上是文件 → `NOTDIR`）不改，永久。
 
-`Connectivity` 经 `role_failure` 升为会话失败（metadata 阶段报 `SessionLost`，后面的族不再应用）；
+`Connectivity` 和 `Timeout` 经 `role_failure` 升为会话失败（metadata 阶段报 `SessionLost`，后面的族不再应用）；
 经 `entry_scoped` 的调用方（可选元数据的 Required 读取）不升级。
 
 namespace 角色的 `CreateDirectory`（MKDIR，只建一层，`src/nfs/role_namespace.rs`）也直接走这张表：此前它转发给 legacy
@@ -316,7 +317,7 @@ Local 早已如此；CIFS / NFS / HDFS 于 P7 评审发现的现存问题 2 修�
 | 上述 NFSv3 补齐 LOOKUP / GETATTR 失败 | 子项；连接 / 节流 / LOOKUP 使用的父目录句柄失效则交给已有列举恢复预算（同下方 READDIRPLUS 失败行）；GETATTR 的子项 stale 不误判为父目录失效 | 保留 LOOKUP / GETATTR 自身分类和状态；`NOENT` → `NotFound` = 消失，`ACCES` → `PermissionDenied`；空 LOOKUP 句柄 → 子项 `Protocol` / Unknown |
 | NFSv4 列举项缺属性或句柄（原有行为不变） | 子项（报在子项路径；名字拼不出 `StoragePath` 时报在目录上） | `Protocol` / Unknown |
 | NFSv3 READDIRPLUS 列出名为 `.snapshot`、没带属性的项（ONTAP 卷根，P7 C7b）：LOOKUP（+ GETATTR）确认是目录 → 隐藏（`internal_hidden`，不是失败）；不是目录 → 普通子项。LOOKUP / GETATTR 失败 → | 子项；会话 / 节流 / LOOKUP 用的目录句柄失效则按 READDIRPLUS 失败结束读取（同下一行） | LOOKUP / GETATTR 自己的分类与状态（`classify_scan_read`；`NOENT` → `NotFound` = 消失） |
-| NFS 列举（P7 C7 / C7c）READDIRPLUS 读目录失败：句柄不再指向目录（`STALE` / `BADHANDLE` / `FHEXPIRED`，或并发改名的 `NOENT`）→ 下钻提示失效则按路径解析一次，否则忘掉缓存的句柄再解析，至多 3 次；服务端忙（`DELAY` / `JUKEBOX` / `GRACE`）→ 列举的节流预算内退避；明确断连、超时、路由不可用和套接字权限拒绝直接上报，其他由 `restart_for` 判为 `Resend` 的读取错误按 250 ms / 1 s / 2 s 至多重发 3 次；cookie 被拒（`BAD_COOKIE` / `NOT_SAME`）→ 从目录开头读，至多 3 次。**首页前后**（C7c，首页前由 `c0ff649` 补齐）都保留已攒缓冲，从最后一个完整回复之后的 cookie 续读（句柄变了则从开头），按 `(fileid, 名字)` 跳过已接收的；去重记录完整时，每接收新子项才续满预算（节流总时长不重置）。超过 2^18 项后永久停止去重：已交出首页则不再续；尚未交出时可丢未发布缓冲、从头有界重试，不再补预算 | 续上则无失败；否则整个列举，先交出已读到的子项，块 `Interrupted { delivered }`（一项未交出则 `Unreadable`）。仅 `Resend` 用尽且已经交出首页时限于该列举，其他情况保留原作用域 | 按 `classify_scan_read` 映射，保留状态名 |
+| NFS 列举（P7 C7 / C7c）READDIRPLUS 读目录失败：句柄不再指向目录（`STALE` / `BADHANDLE` / `FHEXPIRED`，或并发改名的 `NOENT`）→ 下钻提示失效则按路径解析一次，否则忘掉缓存的句柄再解析，至多 3 次；`restart_for_status` 收到原始 `DELAY` / `JUKEBOX` / `GRACE` 时按列举的节流预算退避，收到 SDK 退避耗尽的 `ServerBusy` 时直接上报 `Throttled`；明确断连、超时、路由不可用和套接字权限拒绝直接上报，其他由 `restart_for` 判为 `Resend` 的读取错误按 250 ms / 1 s / 2 s 至多重发 3 次；cookie 被拒（`BAD_COOKIE` / `NOT_SAME`）→ 从目录开头读，至多 3 次。**首页前后**（C7c，首页前由 `c0ff649` 补齐）都保留已攒缓冲，从最后一个完整回复之后的 cookie 续读（句柄变了则从开头），按 `(fileid, 名字)` 跳过已接收的；去重记录完整时，每接收新子项才续满预算（节流总时长不重置）。超过 2^18 项后永久停止去重：已交出首页则不再续；尚未交出时可丢未发布缓冲、从头有界重试，不再补预算 | 续上则无失败；否则整个列举，先交出已读到的子项，块 `Interrupted { delivered }`（一项未交出则 `Unreadable`）。仅 `Resend` 用尽且已经交出首页时限于该列举，其他情况保留原作用域 | 按 `classify_scan_read` 映射，保留状态名 |
 | NFS 列举（C7c）同一次读取内 cookie 重复（服务端 cookie 循环） | 整个列举，先交出已读到的子项，块 `Interrupted`（一项未交出则 `Unreadable`） | `Protocol` / Permanent（状态 `DIRECTORY_COOKIE_REPEATED`）；cookie 被拒 / 续读答空末页的从头读用尽时是原状态 / `EMPTY_AFTER_COOKIE`，`Protocol` |
 | CIFS 子项的身份字节超出模型上限（造不出 `SourceIdentity`） | 子项 | `Protocol` / Permanent |
 | HDFS 子项的 status 转换不了（时间超出 `i64` 纳秒等）、路径拼不出 `StoragePath` | 子项；不是本目录直接子项的（越出根、嵌套）或拼不出的报在目录路径上 | `Protocol` / Permanent |
