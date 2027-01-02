@@ -134,11 +134,8 @@ pub struct RemoteScanFailure {
 impl RemoteScanFailure {
     pub(super) fn non_retryable_source(&self) -> Option<StorageRoleFailure> {
         let source = self.source.as_ref()?;
-        let retryable = match source {
-            StorageRoleFailure::Entry(e) => retryable_probe(e.class(), e.transience()),
-            StorageRoleFailure::Session(e) => retryable_probe(e.class(), e.transience()),
-        };
-        (!retryable).then(|| source.clone())
+        let (class, transience) = role_failure_class(source);
+        (!retryable_probe(class, transience)).then(|| source.clone())
     }
 
     /// Stable error code for applications and persisted task diagnostics.
@@ -342,10 +339,7 @@ impl ScanFailureSignal {
         error: StorageRoleFailure,
         inline_descriptor: Option<&SourceDescriptor>,
     ) -> StorageRoleFailure {
-        let (class, transience) = match &error {
-            StorageRoleFailure::Session(failure) => (failure.class(), failure.transience()),
-            StorageRoleFailure::Entry(failure) => (failure.class(), failure.transience()),
-        };
+        let (class, transience) = role_failure_class(&error);
         let Some(kind) = network_kind(class) else {
             return error;
         };
@@ -597,6 +591,13 @@ fn scan_failures<T: Copy>(
         }
     }
     (first, refused.or(permanent_network).or(other))
+}
+
+fn role_failure_class(error: &StorageRoleFailure) -> (FailureClass, Transience) {
+    match error {
+        StorageRoleFailure::Session(failure) => (failure.class(), failure.transience()),
+        StorageRoleFailure::Entry(failure) => (failure.class(), failure.transience()),
+    }
 }
 
 pub(super) fn retryable_probe(class: FailureClass, transience: Transience) -> bool {
